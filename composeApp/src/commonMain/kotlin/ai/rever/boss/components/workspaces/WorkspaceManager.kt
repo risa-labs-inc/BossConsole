@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlin.time.Clock
@@ -149,6 +151,27 @@ class WorkspaceManager(
             visibleSessionSpaces(spaces, settings.enableLastSessionSpace)
                 .filterNot { it.id in PredefinedWorkspaces.allIds || isRecoverySnapshot(it) }
         }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    /**
+     * Serializes every workspace MUTATION - save, import, rename, delete and the session-record
+     * write - so each one commits its disk file and its registry rows as ONE indivisible step.
+     *
+     * **The bug this closes.** Mutations were fire-and-forget coroutines whose disk I/O ran on
+     * the multi-threaded IO pool: a delete issued alongside a save or rename of the same Space
+     * could remove the file while the save's write was in flight, and each then updated the
+     * registry on its own - ending with a Space the picker still lists whose file is gone, or a
+     * file on disk no registry row points at that comes back as a "deleted" Space after the next
+     * launch. One lock held across both halves makes every interleaving apply the mutations in
+     * issue order and atomically, so the registry and the directory can never disagree.
+     *
+     * One lock for everything, not a per-path lock: the registry is a single list every operation
+     * rewrites, so mutations must be serialized against each other to be atomic at all, and the
+     * rate is a handful of user-paced actions a session. [saveLastSessionBlocking] deliberately
+     * does NOT take it: its callers are on the shutdown path, where suspending on a lock against
+     * a dispatcher that may never run again is a deadlock, and the LastSessionCoordinator already
+     * claims the session write for one window.
+     */
+    internal val mutations = Mutex()
 
     /**
      * The file each Space was LOADED from, by id, for the ones whose path predates
@@ -465,13 +488,16 @@ class WorkspaceManager(
             }
 
         scope.launch {
-            // Save to disk (on IO thread)
-            val fileName = fileNameFor(savedWorkspace)
-            val filePath =
-                withContext(Dispatchers.IO) {
-                    fileManager.saveWorkspace(savedWorkspace, fileName)
-                }
-            if (filePath != null) {
+            mutations.withLock {
+                // Save to disk (on IO thread)
+                val fileName = fileNameFor(savedWorkspace)
+                val filePath =
+                    withContext(Dispatchers.IO) {
+                        fileManager.saveWorkspace(savedWorkspace, fileName)
+                    }
+                // Disk first, registry second, and only when the disk write answered: a save
+                // that failed must not leave a row in the picker for a file that does not exist.
+                if (filePath == null) return@withLock
                 loadedFileNames[savedWorkspace.id] = fileName
                 // Update workspaces list (on Main thread), keyed by ID for the reason
                 // `mergeSavedWorkspaces` is: by NAME, saving a Space of the user's that happens to
@@ -759,26 +785,31 @@ class WorkspaceManager(
     /** Delete the Space with [workspaceId]. Refuses a shipped layout, which has no file to delete. */
     fun deleteWorkspaceById(workspaceId: String) {
         scope.launch {
-            val workspace = _workspaces.value.find { it.id == workspaceId } ?: return@launch
-            // By ID, not by name: a Space merely CALLED "Codex" is the user's and is deletable,
-            // where the shipped Codex is not. By name the veto refused both.
-            if (!isUserOwnedSpace(workspaceId)) return@launch
+            mutations.withLock {
+                // Re-resolved UNDER the lock: a save or rename admitted ahead of this delete has
+                // changed the registry since this was issued, and the delete must act on the Space
+                // as it is now - or on nothing, if another delete already removed it.
+                val workspace = _workspaces.value.find { it.id == workspaceId } ?: return@withLock
+                // By ID, not by name: a Space merely CALLED "Codex" is the user's and is deletable,
+                // where the shipped Codex is not. By name the veto refused both.
+                if (!isUserOwnedSpace(workspaceId)) return@withLock
 
-            val deleted =
-                withContext(Dispatchers.IO) {
-                    fileManager.deleteWorkspace(fileNameFor(workspace))
-                }
-            if (deleted) {
-                // Update state on Main thread
-                _workspaces.value = _workspaces.value.filter { it.id != workspaceId }
-                loadedFileNames.remove(workspaceId)
+                val deleted =
+                    withContext(Dispatchers.IO) {
+                        fileManager.deleteWorkspace(fileNameFor(workspace))
+                    }
+                if (deleted) {
+                    // Update state on Main thread
+                    _workspaces.value = _workspaces.value.filter { it.id != workspaceId }
+                    loadedFileNames.remove(workspaceId)
 
-                // Notify that workspace was deleted (this will cleanup tabs)
-                onWorkspaceDeleted?.invoke(workspaceId)
+                    // Notify that workspace was deleted (this will cleanup tabs)
+                    onWorkspaceDeleted?.invoke(workspaceId)
 
-                // If current workspace was deleted, reset
-                if (_currentWorkspace.value?.id == workspaceId) {
-                    resetToDefault()
+                    // If current workspace was deleted, reset
+                    if (_currentWorkspace.value?.id == workspaceId) {
+                        resetToDefault()
+                    }
                 }
             }
         }
@@ -807,43 +838,52 @@ class WorkspaceManager(
         workspaceId: String,
         newName: String,
     ) {
-        val existing = _workspaces.value.find { it.id == workspaceId }
-        val taken = _workspaces.value.any { it.id != workspaceId && it.name == newName }
-        if (taken) {
-            logger.debug(LogCategory.WORKSPACE, "Workspace with name already exists", mapOf("name" to newName))
-        }
-        // Nothing to do for an unknown Space, a name another Space holds, an empty name, or the
-        // name it already has.
-        val nameIsNew = newName.isNotEmpty() && newName != existing?.name
-        if (existing == null || taken || !nameIsNew) return
-
         scope.launch {
-            // By ID: a Space merely CALLED "Codex" is renameable where the shipped Codex is not.
-            if (!isUserOwnedSpace(workspaceId)) return@launch
-
-            val renamedWorkspace =
-                existing.copy(
-                    name = newName,
-                    timestamp = Clock.System.now().toEpochMilliseconds(),
-                )
-
-            val fileName = fileNameFor(renamedWorkspace)
-            val success =
-                withContext(Dispatchers.IO) {
-                    fileManager.saveWorkspace(renamedWorkspace, fileName) != null
+            mutations.withLock {
+                // Resolved UNDER the lock, not at issue time: two renames onto one name used to
+                // both inspect a registry in which neither had landed, both pass the taken check,
+                // and both commit - two Spaces wearing one name. Serialized, the second admission
+                // sees the first rename's row and refuses.
+                val existing = _workspaces.value.find { it.id == workspaceId } ?: return@withLock
+                // By ID: a Space merely CALLED "Codex" is renameable where the shipped Codex is not.
+                if (!isUserOwnedSpace(workspaceId)) return@withLock
+                val taken = _workspaces.value.any { it.id != workspaceId && it.name == newName }
+                if (taken) {
+                    logger.debug(
+                        LogCategory.WORKSPACE,
+                        "Workspace with name already exists",
+                        mapOf("name" to newName),
+                    )
                 }
+                // Nothing to do for a name another Space holds, an empty name, or the name it
+                // already has.
+                val nameIsNew = newName.isNotEmpty() && newName != existing.name
+                if (taken || !nameIsNew) return@withLock
 
-            if (success) {
-                loadedFileNames[workspaceId] = fileName
-                // Update state on Main thread
-                _workspaces.value =
-                    _workspaces.value.map {
-                        if (it.id == workspaceId) renamedWorkspace else it
+                val renamedWorkspace =
+                    existing.copy(
+                        name = newName,
+                        timestamp = Clock.System.now().toEpochMilliseconds(),
+                    )
+
+                val fileName = fileNameFor(renamedWorkspace)
+                val success =
+                    withContext(Dispatchers.IO) {
+                        fileManager.saveWorkspace(renamedWorkspace, fileName) != null
                     }
 
-                // If current workspace was renamed, update it
-                if (_currentWorkspace.value?.id == workspaceId) {
-                    _currentWorkspace.value = renamedWorkspace
+                if (success) {
+                    loadedFileNames[workspaceId] = fileName
+                    // Update state on Main thread
+                    _workspaces.value =
+                        _workspaces.value.map {
+                            if (it.id == workspaceId) renamedWorkspace else it
+                        }
+
+                    // If current workspace was renamed, update it
+                    if (_currentWorkspace.value?.id == workspaceId) {
+                        _currentWorkspace.value = renamedWorkspace
+                    }
                 }
             }
         }
