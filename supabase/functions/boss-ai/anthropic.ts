@@ -25,60 +25,97 @@ const ALWAYS_THINKS = new Set([
 // accuracy on a 300-call warm-cache probe (2026-11-02). A json_schema request keeps adaptive.
 const THINKING_OFF = new Set(["claude-haiku-5-5"])
 
-const COMBINATORS = ["anyOf", "oneOf", "allOf"] as const
+const COMBINATORS: readonly string[] = ["anyOf", "oneOf", "allOf"]
 const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v)
+const own = (o: Obj, k: string) => Object.hasOwn(o, k)
+// Connector schemas are untrusted: assign as an own data property even for a key like "__proto__".
+const put = (o: Obj, k: string, v: unknown) =>
+  Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true })
+const strings = (v: unknown) =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []
+const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
+const MAX_SHAPES = 8
+const MAX_NOTE = 600
+const MAX_DEPTH = 4
 
 // Anthropic refuses a tool whose input_schema has anyOf/oneOf/allOf at the top level (400
 // "input_schema does not support oneOf, allOf, or anyOf at the top level") and the refusal fails
 // the WHOLE request, so one connector tool (MCP servers built on zod unions emit these) failed
 // every turn. Such a schema is flattened to a single object: every variant's properties, with
-// `required` = fields every variant needs (allOf: any part needs). A schema without top-level
-// combinators passes through untouched (same object, so prompt caching is unaffected).
+// `required` = fields every variant needs (allOf: any part needs). A property the variants define
+// differently keeps all definitions as a nested anyOf (allowed below the top level), so a
+// discriminated union is never narrowed to its first branch. Variants that are local $refs or
+// themselves combinators are resolved first. A schema without top-level combinators passes through
+// untouched (same object, so prompt caching is unaffected).
 export function anthropicInputSchema(parameters: unknown): Obj {
   if (!isObj(parameters)) return { type: "object", properties: {} }
-  if (!COMBINATORS.some((k) => k in parameters) && parameters.type === "object") return parameters
-  const out: Obj = {}
-  for (const [k, v] of Object.entries(parameters)) {
-    if (!(COMBINATORS as readonly string[]).includes(k)) out[k] = v
+  if (!COMBINATORS.some((k) => own(parameters, k))) return parameters
+  return flattenSchema(parameters, parameters, 0)
+}
+
+function resolveRef(v: Obj, root: Obj): Obj {
+  for (let hops = 0; hops < MAX_DEPTH && typeof v.$ref === "string"; hops++) {
+    const m = /^#\/(definitions|\$defs)\/([^/]+)$/.exec(v.$ref)
+    const defs = m ? root[m[1]] : undefined
+    const target = m && isObj(defs) && own(defs, m[2]) ? defs[m[2]] : undefined
+    if (!isObj(target)) break
+    const { $ref: _ref, ...rest } = v
+    v = { ...target, ...rest }
   }
-  const properties: Obj = isObj(parameters.properties) ? { ...parameters.properties } : {}
-  let required = new Set(
-    Array.isArray(parameters.required)
-      ? parameters.required.filter((r) => typeof r === "string")
-      : [],
-  )
-  const variantsOf = (k: string) =>
-    Array.isArray(parameters[k]) ? (parameters[k] as unknown[]).filter(isObj) : []
-  const merge = (v: Obj) => {
+  return v
+}
+
+function flattenSchema(schema: Obj, root: Obj, depth: number): Obj {
+  const out: Obj = {}
+  for (const [k, v] of Object.entries(schema)) if (!COMBINATORS.includes(k)) put(out, k, v)
+  const defs = new Map<string, unknown[]>()
+  const add = (v: Obj) => {
     if (!isObj(v.properties)) return
     for (const [name, sub] of Object.entries(v.properties)) {
-      if (!(name in properties)) properties[name] = sub
+      const seen = defs.get(name)
+      if (!seen) defs.set(name, [sub])
+      else if (!seen.some((s) => same(s, sub))) seen.push(sub)
     }
   }
-  const req = (v: Obj) =>
-    new Set(Array.isArray(v.required) ? v.required.filter((r) => typeof r === "string") : [])
-  for (const v of variantsOf("allOf")) {
-    merge(v)
-    for (const r of req(v)) required.add(r)
+  const variants = (k: string) =>
+    (Array.isArray(schema[k]) ? (schema[k] as unknown[]) : []).filter(isObj).map((v) => {
+      const r = resolveRef(v, root)
+      return depth < MAX_DEPTH && COMBINATORS.some((c) => own(r, c))
+        ? flattenSchema(r, root, depth + 1)
+        : r
+    })
+  add(schema)
+  const required = new Set(strings(schema.required))
+  for (const v of variants("allOf")) {
+    add(v)
+    for (const r of strings(v.required)) required.add(r)
   }
   const shapes: string[] = []
   for (const k of ["anyOf", "oneOf"]) {
-    const variants = variantsOf(k)
-    if (!variants.length) continue
-    variants.forEach(merge)
+    const vs = variants(k)
+    if (!vs.length) continue
+    vs.forEach(add)
     // A field is required only when every alternative requires it.
-    const common = variants.map(req).reduce((a, b) => new Set([...a].filter((x) => b.has(x))))
-    required = new Set([...required, ...common])
-    const alts = variants.map((v) => [...req(v)].join("+")).filter(Boolean)
-    if (alts.length > 1) shapes.push(`one of: ${alts.join(" | ")}`)
+    const reqs = vs.map((v) => new Set(strings(v.required)))
+    for (const r of reqs[0]) if (reqs.every((s) => s.has(r))) required.add(r)
+    const alts = [...new Set(reqs.map((s) => [...s].join("+")))].filter(Boolean)
+    if (alts.length > 1) {
+      const more = alts.length > MAX_SHAPES ? " | …" : ""
+      shapes.push(`one of: ${alts.slice(0, MAX_SHAPES).join(" | ")}${more}`)
+    }
+  }
+  const properties: Obj = {}
+  for (const [name, subs] of defs) {
+    put(properties, name, subs.length > 1 ? { anyOf: subs } : subs[0])
   }
   out.type = "object"
   out.properties = properties
-  const kept = [...required].filter((r) => r in properties)
+  const kept = [...required].filter((r) => own(properties, r))
   if (kept.length) out.required = kept
   else delete out.required
   if (shapes.length) {
-    const note = `Required fields, ${shapes.join("; ")}.`
+    let note = `Required fields, ${shapes.join("; ")}.`
+    if (note.length > MAX_NOTE) note = `${note.slice(0, MAX_NOTE - 1)}…`
     out.description = typeof out.description === "string" && out.description
       ? `${out.description} ${note}`
       : note

@@ -8,7 +8,7 @@ import {
   StreamAdapter,
   upstreamHeaders,
 } from "../wire.ts"
-import { anthropicCompletion, anthropicUsage } from "../anthropic.ts"
+import { anthropicCompletion, anthropicInputSchema, anthropicUsage } from "../anthropic.ts"
 import { HttpError } from "../auth.ts"
 
 const model: Model = {
@@ -623,14 +623,28 @@ Deno.test("anthropic: breakpoints skip a trailing system message and land on the
   assert(!JSON.stringify((out.messages as Obj[])[3]).includes("cache_control"))
 })
 
-Deno.test("anthropic: top-level anyOf/oneOf/allOf schemas are flattened, others untouched", async () => {
-  const { anthropicInputSchema } = await import("../anthropic.ts")
+Deno.test("anthropic: schemas without top-level combinators pass through untouched", () => {
   const plain = { type: "object", properties: { x: { type: "string" } }, required: ["x"] }
   assert(anthropicInputSchema(plain) === plain)
+  // No `type`: still the same object, as before this mapping existed.
+  const untyped = { properties: { x: { type: "string" } } }
+  assert(anthropicInputSchema(untyped) === untyped)
+  // Nested combinators are allowed upstream and stay.
+  const nested = {
+    type: "object",
+    properties: { x: { anyOf: [{ type: "string" }, { type: "number" }] } },
+  }
+  assert(anthropicInputSchema(nested) === nested)
   assertEquals(anthropicInputSchema(undefined), { type: "object", properties: {} })
+  assertEquals(anthropicInputSchema(null), { type: "object", properties: {} })
+})
+
+Deno.test("anthropic: top-level anyOf is flattened, other top-level keys kept", () => {
   // zod-style union of two call shapes (what an MCP connector sent: tools.101 rejected upstream)
   const union = {
     $schema: "http://json-schema.org/draft-07/schema#",
+    title: "Call",
+    additionalProperties: false,
     anyOf: [
       {
         type: "object",
@@ -645,25 +659,113 @@ Deno.test("anthropic: top-level anyOf/oneOf/allOf schemas are flattened, others 
     ],
   }
   const flat = anthropicInputSchema(union)
-  for (const k of ["anyOf", "oneOf", "allOf"]) assert(!(k in flat))
+  for (const k of ["anyOf", "oneOf", "allOf"]) assert(!Object.hasOwn(flat, k))
   assertEquals(flat.type, "object")
+  assertEquals(flat.$schema, union.$schema)
+  assertEquals(flat.title, "Call")
+  assertEquals(flat.additionalProperties, false)
   assertEquals(Object.keys(flat.properties as Obj), ["assistantId", "phone", "squadId"])
   assertEquals(flat.required, ["phone"])
-  assert(String(flat.description).includes("assistantId+phone | squadId+phone"))
-  const all = anthropicInputSchema({
-    type: "object",
-    properties: { a: { type: "string" } },
-    allOf: [{ properties: { b: { type: "number" } }, required: ["b"] }],
+  assertEquals(flat.description, "Required fields, one of: assistantId+phone | squadId+phone.")
+})
+
+Deno.test("anthropic: a discriminated oneOf keeps every branch of a shared property", () => {
+  const flat = anthropicInputSchema({
+    description: "Send a message.",
+    oneOf: [
+      {
+        properties: { kind: { const: "email" }, to: { type: "string", format: "email" } },
+        required: ["kind", "to"],
+      },
+      { properties: { kind: { const: "sms" }, to: { type: "string" } }, required: ["kind", "to"] },
+      { properties: { kind: { const: "sms" }, to: { type: "string" } }, required: ["kind", "to"] },
+    ],
   })
-  assertEquals(all, {
-    type: "object",
-    properties: { a: { type: "string" }, b: { type: "number" } },
-    required: ["b"],
+  assertEquals(flat.properties, {
+    kind: { anyOf: [{ const: "email" }, { const: "sms" }] },
+    to: { anyOf: [{ type: "string", format: "email" }, { type: "string" }] },
   })
-  // Wire mapping uses it.
+  assertEquals(flat.required, ["kind", "to"])
+  // Identical required sets give no "one of" hint, and the description is left alone.
+  assertEquals(flat.description, "Send a message.")
+})
+
+Deno.test("anthropic: allOf adds parts' requirements; $ref and nested combinators resolve", () => {
+  assertEquals(
+    anthropicInputSchema({
+      type: "object",
+      properties: { a: { type: "string" } },
+      allOf: [{ properties: { b: { type: "number" } }, required: ["b"] }],
+    }),
+    {
+      type: "object",
+      properties: { a: { type: "string" }, b: { type: "number" } },
+      required: ["b"],
+    },
+  )
+  const flat = anthropicInputSchema({
+    definitions: { Base: { properties: { id: { type: "string" } }, required: ["id"] } },
+    $defs: { Extra: { properties: { note: { type: "string" } } } },
+    allOf: [
+      { $ref: "#/definitions/Base" },
+      { anyOf: [{ $ref: "#/$defs/Extra" }, { properties: { tag: { type: "string" } } }] },
+      { $ref: "#/definitions/Missing" },
+    ],
+  })
+  assertEquals(Object.keys(flat.properties as Obj), ["id", "note", "tag"])
+  assertEquals(flat.required, ["id"])
+})
+
+Deno.test("anthropic: flattening edge cases", () => {
+  // No variant requires anything: a stale top-level `required` naming no property is dropped.
+  const loose = anthropicInputSchema({
+    required: ["ghost"],
+    anyOf: [{ properties: { a: {} } }, { properties: { b: {} } }],
+  })
+  assert(!Object.hasOwn(loose, "required"))
+  assert(!Object.hasOwn(loose, "description"))
+  // Empty anyOf next to a oneOf.
+  const both = anthropicInputSchema({
+    anyOf: [],
+    oneOf: [{ properties: { a: {} }, required: ["a"] }, { properties: { b: {} }, required: ["b"] }],
+  })
+  assertEquals(both.properties, { a: {}, b: {} })
+  assert(!Object.hasOwn(both, "required"))
+  assertEquals(both.description, "Required fields, one of: a | b.")
+  // Property names that live on Object.prototype are real fields, and __proto__ stays data.
+  const names = anthropicInputSchema(JSON.parse(
+    '{"anyOf":[{"properties":{"constructor":{"type":"string"},"__proto__":{"type":"number"}},' +
+      '"required":["constructor","toString"]}]}',
+  ))
+  assertEquals(Object.keys(names.properties as Obj), ["constructor", "__proto__"])
+  assertEquals(names.required, ["constructor"])
+  assertEquals(Object.getPrototypeOf(names.properties), Object.prototype)
+  // The shape hint is bounded.
+  const many = anthropicInputSchema({
+    anyOf: Array.from(
+      { length: 20 },
+      (_, i) => ({ properties: { [`f${i}`]: {} }, required: [`f${i}`] }),
+    ),
+  })
+  assertEquals(
+    many.description,
+    `Required fields, one of: ${Array.from({ length: 8 }, (_, i) => `f${i}`).join(" | ")} | ….`,
+  )
+})
+
+Deno.test("anthropic: tool wire mapping flattens input_schema", () => {
+  const union = { anyOf: [{ properties: { a: {} }, required: ["a"] }, { properties: { b: {} } }] }
   const out = body({
     messages: [{ role: "user", content: "hi" }],
-    tools: [{ type: "function", function: { name: "u", parameters: union } }],
+    tools: [
+      { type: "function", function: { name: "u", description: "U", parameters: union } },
+      { type: "function", function: { name: "n" } },
+    ],
   })
-  assert(!("anyOf" in ((out.tools as Obj[])[0].input_schema as Obj)))
+  const tools = out.tools as Obj[]
+  assertEquals(tools[0].name, "u")
+  assertEquals(tools[0].description, "U")
+  assertEquals((tools[0].input_schema as Obj).properties, { a: {}, b: {} })
+  assert(!Object.hasOwn(tools[0].input_schema as Obj, "anyOf"))
+  assertEquals(tools[1].input_schema, { type: "object", properties: {} })
 })
