@@ -101,16 +101,19 @@ export function anthropicInputSchema(parameters: unknown, tool?: unknown): Obj {
   if (!hasCombinator(schema)) return parameters
   const lossy = new Set<string>()
   const out = flattenSchema(schema, parameters, 0, { left: MAX_EXPANSIONS, lossy })
-  if (!Object.keys(out.properties as Obj).length) {
-    lossy.add("no_properties")
-    // An object that may have no properties at all must not also forbid every other one.
-    if (out.additionalProperties === false) delete out.additionalProperties
-  }
+  if (!Object.keys(out.properties as Obj).length) lossy.add("no_properties")
+  // Properties may be missing (none recovered, or a branch cut off by a limit or an unresolved
+  // $ref): the flat object must not also forbid every property it failed to list.
+  if (
+    out.additionalProperties === false &&
+    ["no_properties", "nesting", "budget", "unresolved_ref", "ref_hops"].some((r) => lossy.has(r))
+  ) delete out.additionalProperties
   const name = typeof tool === "string" ? tool.slice(0, 128) : null
   for (const reason of lossy) {
     const key = `${name}\u0000${reason}`
-    if (LOGGED.has(key)) continue
-    if (LOGGED.size < MAX_LOGGED) LOGGED.add(key)
+    // Once the set is full, unseen keys are not logged either: no line on every turn.
+    if (LOGGED.has(key) || LOGGED.size >= MAX_LOGGED) continue
+    LOGGED.add(key)
     console.warn(JSON.stringify({ event: "tool_schema_flatten", tool: name, reason }))
   }
   return out
@@ -159,15 +162,20 @@ function flattenSchema(schema: Obj, root: Obj, depth: number, budget: Budget): O
       if (!list.some((s) => canonical(s) === c)) list.push(sub)
     }
   }
+  // `loose` is set when a variant that may match anything (`true`) or one cut off by the budget
+  // was skipped: an alternative then exists that requires nothing we know of.
+  let loose = false
   const variants = (list: unknown[]) =>
     list.flatMap((v) => {
       if (!isObj(v)) {
         // A boolean variant (true/false) constrains nothing a flat object can express.
         budget.lossy.add("variant_keywords")
+        if (v !== false) loose = true
         return []
       }
       if (budget.left <= 0) {
         budget.lossy.add("budget")
+        loose = true
         return []
       }
       budget.left--
@@ -194,8 +202,14 @@ function flattenSchema(schema: Obj, root: Obj, depth: number, budget: Budget): O
   }
   const shapes: string[] = []
   for (const k of ["anyOf", "oneOf"]) {
+    loose = false
     const vs = variants(listed(k))
     if (!vs.length) continue
+    // A skipped `true` or cut-off alternative requires nothing: no common fields, no hint.
+    if (loose) {
+      for (const v of vs) add(v, k)
+      continue
+    }
     for (const v of vs) add(v, k)
     // A field is required only when every alternative requires it.
     const reqs = vs.map((v) => new Set(strings(v.required)))

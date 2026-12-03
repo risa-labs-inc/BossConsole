@@ -996,3 +996,51 @@ Deno.test("anthropic: flattening the deepest schema wire.ts admits does not over
   })
   assertEquals((flat.properties as Obj).a, { anyOf: [leaf, { type: "array" }] })
 })
+
+Deno.test("anthropic: a partly lossy flatten drops additionalProperties: false", () => {
+  const flat = anthropicInputSchema({
+    additionalProperties: false,
+    allOf: [{ $ref: "#/$defs/Missing" }, { properties: { a: {} } }],
+  })
+  assertEquals(flat.properties, { a: {} })
+  assert(!Object.hasOwn(flat, "additionalProperties"))
+  // A clean flatten keeps it.
+  const clean = anthropicInputSchema({
+    additionalProperties: false,
+    anyOf: [{ properties: { a: {} } }],
+  })
+  assertEquals(clean.additionalProperties, false)
+})
+
+Deno.test("anthropic: a true or budget-cut alternative empties the required intersection", () => {
+  const t = anthropicInputSchema({
+    anyOf: [true, { properties: { a: {} }, required: ["a"] }, {
+      properties: { a: {}, b: {} },
+      required: ["a", "b"],
+    }],
+  })
+  assertEquals(t.properties, { a: {}, b: {} })
+  assert(!Object.hasOwn(t, "required"))
+  assert(!Object.hasOwn(t, "description"))
+  // 300 alternatives all requiring `a`: past the 256-variant budget the rest are unknown.
+  const cut = anthropicInputSchema({
+    anyOf: Array.from({ length: 300 }, () => ({ properties: { a: {} }, required: ["a"] })),
+  })
+  assert(!Object.hasOwn(cut, "required"))
+  // Within the budget the common field stays required.
+  const kept = anthropicInputSchema({
+    anyOf: Array.from({ length: 3 }, () => ({ properties: { a: {} }, required: ["a"] })),
+  })
+  assertEquals(kept.required, ["a"])
+})
+
+// Keep last: it fills the per-isolate warning set.
+Deno.test("anthropic: once the warning set is full, new tools are not logged", () => {
+  const lossy = { anyOf: [{ type: "string" }] }
+  const logged = warnings(() => {
+    for (let i = 0; i < 1_000; i++) anthropicInputSchema(lossy, `fill_${i}`)
+  })
+  assert(logged.length > 0)
+  assertEquals(warnings(() => void anthropicInputSchema(lossy, "after_full")), [])
+  assertEquals(warnings(() => void anthropicInputSchema(lossy, "after_full")), [])
+})
