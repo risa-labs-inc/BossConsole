@@ -238,7 +238,9 @@ Deno.test("import: permissions, missing uploads, no repo, size limits and malfor
   // agents.evolve alone cannot import (publishing material); agents.publish can.
   assertEquals((await w.post("/builds/upload", { agent_id: AGENT, sha256: sha, size: 10 }, EDITOR)).status, 403);
   assertEquals((await w.post("/builds/import", { agent_id: AGENT, upload_id: UPLOAD, commit: SHA, sha256: sha }, EDITOR)).status, 403);
-  assertEquals((await w.post("/builds/upload", { agent_id: AGENT, sha256: sha, size: 101 * 1024 * 1024 })).body.error, "engine_too_large");
+  assertEquals((await w.post("/builds/upload", { agent_id: AGENT, sha256: sha, size: 49 * 1024 * 1024 + 1 })).body.error, "engine_too_large");
+  // The cap leaves room for the adapter the console publishes around the engine (the plugin store stops at 50 MiB).
+  assertEquals((await w.post("/builds/upload", { agent_id: AGENT, sha256: sha, size: 49 * 1024 * 1024 })).status, 200);
   assertEquals((await w.post("/builds/upload", { agent_id: AGENT, sha256: "x", size: 10 })).body.error, "invalid_sha256");
   assertEquals((await w.post("/builds/upload", { agent_id: AGENT, sha256: sha, size: -1 })).body.error, "invalid_size");
   assertEquals((await w.post("/builds/import", { agent_id: AGENT, upload_id: UPLOAD, commit: SHA, sha256: sha })).body.error, "upload_missing");

@@ -1,8 +1,12 @@
 import { strFromU8, unzipSync } from "fflate";
 
 export const ENGINE_PLUGIN_ID = "ai.rever.boss.plugin.dynamic.max";
-/** An engine jar is ~35 MB today; uploads stay below the private bucket's limit. */
-export const MAX_ENGINE_BYTES = 100 * 1024 * 1024;
+/**
+ * An engine jar is ~40 MB today. The console publishes it wrapped in the agent's adapter (the engine plus ~100 KB of
+ * persona) to the plugin store, whose uploads stop at 50 MiB: a bigger engine would import and then fail at publish,
+ * so it is refused here, before anything is stored. Keep in step with the agent-engines bucket limit.
+ */
+export const MAX_ENGINE_BYTES = 49 * 1024 * 1024;
 
 export class EngineCheckError extends Error {}
 

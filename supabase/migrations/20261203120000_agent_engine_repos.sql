@@ -245,9 +245,10 @@ GRANT EXECUTE ON FUNCTION public.agent_engine_overview(uuid) TO authenticated;
 
 -- ----------------------------------------------------------------------------
 -- 6. Storage: imported engine jars, private. Only the edge function (service role) reads or writes.
+-- 49 MiB, as agent-github's MAX_ENGINE_BYTES: a published adapter carries the engine and the plugin store stops at 50 MiB.
 -- ----------------------------------------------------------------------------
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-VALUES ('agent-engines', 'agent-engines', false, 104857600, ARRAY['application/java-archive', 'application/octet-stream'])
+VALUES ('agent-engines', 'agent-engines', false, 51380224, ARRAY['application/java-archive', 'application/octet-stream'])
 ON CONFLICT (id) DO NOTHING;
 
 -- A custom engine cannot silently become stock through a direct publish_agent call.
