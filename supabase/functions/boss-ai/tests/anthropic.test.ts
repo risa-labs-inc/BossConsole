@@ -27,6 +27,7 @@ const tool = (name: string) => ({
   function: { name, description: `${name} tool`, parameters: { type: "object", properties: {} } },
 })
 const EPH = { type: "ephemeral" }
+const hasCombinator = (o: Obj) => ["anyOf", "oneOf", "allOf"].some((k) => Object.hasOwn(o, k))
 
 Deno.test("anthropic: endpoint is /messages and auth is x-api-key, never Bearer", () => {
   const connection: Connection = {
@@ -666,7 +667,10 @@ Deno.test("anthropic: top-level anyOf is flattened, other top-level keys kept", 
   assertEquals(flat.additionalProperties, false)
   assertEquals(Object.keys(flat.properties as Obj), ["assistantId", "phone", "squadId"])
   assertEquals(flat.required, ["phone"])
-  assertEquals(flat.description, "Required fields, one of: assistantId+phone | squadId+phone.")
+  assertEquals(
+    flat.description,
+    "Required fields, at least one of: assistantId+phone | squadId+phone.",
+  )
 })
 
 Deno.test("anthropic: a discriminated oneOf keeps every branch of a shared property", () => {
@@ -731,7 +735,7 @@ Deno.test("anthropic: flattening edge cases", () => {
   })
   assertEquals(both.properties, { a: {}, b: {} })
   assert(!Object.hasOwn(both, "required"))
-  assertEquals(both.description, "Required fields, one of: a | b.")
+  assertEquals(both.description, "Required fields, exactly one of: a | b.")
   // Property names that live on Object.prototype are real fields, and __proto__ stays data.
   const names = anthropicInputSchema(JSON.parse(
     '{"anyOf":[{"properties":{"constructor":{"type":"string"},"__proto__":{"type":"number"}},' +
@@ -749,7 +753,9 @@ Deno.test("anthropic: flattening edge cases", () => {
   })
   assertEquals(
     many.description,
-    `Required fields, one of: ${Array.from({ length: 8 }, (_, i) => `f${i}`).join(" | ")} | ….`,
+    `Required fields, at least one of: ${
+      Array.from({ length: 8 }, (_, i) => `f${i}`).join(" | ")
+    } | ….`,
   )
 })
 
@@ -801,7 +807,10 @@ Deno.test("anthropic: the shape hint ignores required order and both groups are 
     ],
     oneOf: [{ properties: { d: {} }, required: ["d"] }, { properties: { e: {} }, required: ["e"] }],
   })
-  assertEquals(flat.description, "Required fields, one of: a+b | c; one of: d | e.")
+  assertEquals(
+    flat.description,
+    "Required fields, at least one of: a+b | c; exactly one of: d | e.",
+  )
   // The note is capped.
   const long = anthropicInputSchema({
     anyOf: Array.from({ length: 4 }, (_, i) => ({
@@ -883,4 +892,107 @@ Deno.test("anthropic: tool wire mapping flattens oneOf and allOf too", () => {
   ])
 })
 
-const hasCombinator = (o: Obj) => ["anyOf", "oneOf", "allOf"].some((k) => Object.hasOwn(o, k))
+// Runs fn with console.warn captured; returns the parsed tool_schema_flatten records.
+function warnings(fn: () => void): Obj[] {
+  const seen: string[] = []
+  const warn = console.warn
+  console.warn = (line: unknown) => void seen.push(String(line))
+  try {
+    fn()
+  } finally {
+    console.warn = warn
+  }
+  return seen.map((l) => JSON.parse(l) as Obj).filter((r) => r.event === "tool_schema_flatten")
+}
+
+Deno.test("anthropic: lossy flattening warns once per tool and reason, without the schema", () => {
+  const secret = "sk-should-never-be-logged"
+  const schema = {
+    anyOf: [
+      { properties: { a: { default: secret } }, required: ["a"], additionalProperties: false },
+      { properties: { b: {} }, required: ["b"] },
+    ],
+  }
+  const logged = warnings(() => {
+    const flat = anthropicInputSchema(schema, "vapi_call")
+    // Per-branch additionalProperties: false is not kept on the flat schema.
+    assert(!Object.hasOwn(flat, "additionalProperties"))
+    anthropicInputSchema(schema, "vapi_call")
+  })
+  assertEquals(logged, [{
+    event: "tool_schema_flatten",
+    tool: "vapi_call",
+    reason: "variant_keywords",
+  }])
+  assert(!JSON.stringify(logged).includes(secret))
+  // Each reason is named.
+  const reasons = (s: Obj, name: string) =>
+    warnings(() => void anthropicInputSchema(s, name)).map((r) => r.reason)
+  assertEquals(reasons({ anyOf: [{ type: "string" }] }, "t1"), [
+    "variant_keywords",
+    "no_properties",
+  ])
+  assertEquals(reasons({ anyOf: [true, { properties: { a: {} } }] }, "t2"), ["variant_keywords"])
+  assertEquals(reasons({ allOf: [{ $ref: "#/properties/x" }, { properties: { a: {} } }] }, "t3"), [
+    "unresolved_ref",
+  ])
+  const hops = Object.fromEntries(
+    Array.from({ length: 10 }, (_, i) => [`D${i}`, { $ref: `#/$defs/D${i + 1}` }]),
+  )
+  assertEquals(
+    reasons({ $defs: hops, allOf: [{ $ref: "#/$defs/D0" }] }, "t4").includes("ref_hops"),
+    true,
+  )
+  let deep: Obj = { properties: { leaf: {} } }
+  for (let i = 0; i < 6; i++) deep = { anyOf: [deep, { properties: { [`l${i}`]: {} } }] }
+  assertEquals(reasons(deep, "t5"), ["nesting"])
+  const wide = Array.from({ length: 40 }, () => ({ $ref: "#/$defs/A" }))
+  assertEquals(
+    reasons({ $defs: { A: { anyOf: wide } }, anyOf: wide }, "t6").includes("budget"),
+    true,
+  )
+  // A clean flatten logs nothing.
+  assertEquals(reasons({ anyOf: [{ type: "object", properties: { a: {} } }] }, "t7"), [])
+})
+
+Deno.test("anthropic: a $ref beside a top-level combinator and $ref siblings in a variant", () => {
+  const flat = anthropicInputSchema({
+    $ref: "#/$defs/Base",
+    $defs: { Base: { properties: { id: { type: "string" } }, required: ["id"] } },
+    allOf: [{ properties: { n: {} } }],
+  })
+  assert(!Object.hasOwn(flat, "$ref"))
+  assertEquals(flat.properties, { id: { type: "string" }, n: {} })
+  assertEquals(flat.required, ["id"])
+  // Siblings of a variant's $ref override the target.
+  const sib = anthropicInputSchema({
+    definitions: { T: { properties: { x: {}, y: {} }, required: ["x"] } },
+    anyOf: [{ $ref: "#/definitions/T", required: ["y"] }, {
+      properties: { y: {} },
+      required: ["y"],
+    }],
+  })
+  assertEquals(sib.properties, { x: {}, y: {} })
+  assertEquals(sib.required, ["y"])
+})
+
+Deno.test("anthropic: boolean subschemas and an existing description with a hint", () => {
+  const flat = anthropicInputSchema({
+    description: "Place a call.",
+    anyOf: [false, { properties: { a: true }, required: ["a"] }, {
+      properties: { b: {} },
+      required: ["b"],
+    }],
+  })
+  assertEquals(flat.properties, { a: true, b: {} })
+  assertEquals(flat.description, "Place a call. Required fields, at least one of: a | b.")
+})
+
+Deno.test("anthropic: flattening the deepest schema wire.ts admits does not overflow", () => {
+  let leaf: unknown = {}
+  for (let i = 0; i < 30; i++) leaf = { items: leaf }
+  const flat = anthropicInputSchema({
+    anyOf: [{ properties: { a: leaf } }, { properties: { a: { type: "array" } } }],
+  })
+  assertEquals((flat.properties as Obj).a, { anyOf: [leaf, { type: "array" }] })
+})

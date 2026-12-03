@@ -34,7 +34,9 @@ const put = (o: Obj, k: string, v: unknown) =>
   Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true })
 const strings = (v: unknown) =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []
-// Key-order-insensitive equality, so {type, format} and {format, type} are one definition.
+// Key-order-insensitive equality, so {type, format} and {format, type} are one definition. The
+// recursion is bounded: wire.ts refuses a tool schema deeper than 32 levels (schema_too_large),
+// and every value canonicalized here is a subtree of it.
 const canonical = (v: unknown): string =>
   Array.isArray(v)
     ? `[${v.map(canonical).join(",")}]`
@@ -48,6 +50,27 @@ const MAX_NESTING = 4
 // Variants resolved per tool: $ref fan-out could otherwise expand a request-sized schema
 // (already capped at 8,192 nodes by wire.ts) exponentially.
 const MAX_EXPANSIONS = 256
+// Keywords a variant may carry that flattening keeps (properties, required) or that say nothing
+// about validity; any other one in a variant (additionalProperties, if/then, not, ...) is dropped
+// and logged as lossy.
+const HARMLESS = new Set([
+  "type",
+  "properties",
+  "required",
+  "title",
+  "description",
+  "$schema",
+  "$id",
+  "$comment",
+  "$defs",
+  "definitions",
+  "examples",
+  "default",
+])
+// Warnings are per tool and reason, once per isolate, so a broken connector is named without a
+// line on every turn.
+const LOGGED = new Set<string>()
+const MAX_LOGGED = 1_000
 
 // Anthropic refuses a tool whose input_schema has anyOf/oneOf/allOf at the top level (400
 // "input_schema does not support oneOf, allOf, or anyOf at the top level") and the refusal fails
@@ -57,11 +80,17 @@ const MAX_EXPANSIONS = 256
 // differently keeps every definition nested (allowed below the top level): an allOf of the parts'
 // definitions, an anyOf of the alternatives', so a discriminated union is never narrowed to its
 // first branch. Variants that are local $refs (siblings override the target, as in 2019-09+) or
-// themselves combinators are resolved first. A schema without top-level combinators passes through
-// untouched (same object, so prompt caching is unaffected); a missing or non-object schema becomes
-// an empty object schema. Lossy flattening (no properties recovered, nesting or budget exhausted)
-// logs a `tool_schema_flatten` warning with a reason, never the schema.
-export function anthropicInputSchema(parameters: unknown): Obj {
+// themselves combinators are resolved first; a $ref beside a top-level combinator applies like an
+// allOf part. A schema without top-level combinators passes through untouched (same object, so
+// prompt caching is unaffected); a missing or non-object schema becomes an empty object schema.
+// Known trade: per-branch constraints are not enforced on the flat schema. A discriminated union
+// accepts a mix of its branches (the hint names the required-field shapes, the connector still
+// validates), and a branch's other keywords (additionalProperties: false, if/then, not, boolean
+// variants) are dropped. Every such loss, and no properties recovered, an unresolved $ref, nesting
+// or budget exhausted, logs a `tool_schema_flatten` warning with the tool name and a reason, never
+// the schema. The added hint is capped at MAX_NOTE; the tool's own description is kept as given
+// (wire.ts bounds the schema at 64 KB).
+export function anthropicInputSchema(parameters: unknown, tool?: unknown): Obj {
   if (!isObj(parameters)) return { type: "object", properties: {} }
   let schema = parameters
   if (!hasCombinator(schema) && typeof schema.$ref === "string") {
@@ -77,7 +106,13 @@ export function anthropicInputSchema(parameters: unknown): Obj {
     // An object that may have no properties at all must not also forbid every other one.
     if (out.additionalProperties === false) delete out.additionalProperties
   }
-  for (const reason of lossy) console.warn(JSON.stringify({ event: "tool_schema_flatten", reason }))
+  const name = typeof tool === "string" ? tool.slice(0, 128) : null
+  for (const reason of lossy) {
+    const key = `${name}\u0000${reason}`
+    if (LOGGED.has(key)) continue
+    if (LOGGED.size < MAX_LOGGED) LOGGED.add(key)
+    console.warn(JSON.stringify({ event: "tool_schema_flatten", tool: name, reason }))
+  }
   return out
 }
 
@@ -120,17 +155,27 @@ function flattenSchema(schema: Obj, root: Obj, depth: number, budget: Budget): O
         list = d.any.get(group) ?? []
         d.any.set(group, list)
       }
-      if (!list.some((s) => canonical(s) === canonical(sub))) list.push(sub)
+      const c = canonical(sub)
+      if (!list.some((s) => canonical(s) === c)) list.push(sub)
     }
   }
-  const variants = (k: string) =>
-    (Array.isArray(schema[k]) ? (schema[k] as unknown[]) : []).filter(isObj).flatMap((v) => {
+  const variants = (list: unknown[]) =>
+    list.flatMap((v) => {
+      if (!isObj(v)) {
+        // A boolean variant (true/false) constrains nothing a flat object can express.
+        budget.lossy.add("variant_keywords")
+        return []
+      }
       if (budget.left <= 0) {
         budget.lossy.add("budget")
         return []
       }
       budget.left--
       const r = resolveRef(v, root, budget.lossy)
+      const dropped = Object.keys(r).some((k) =>
+        !HARMLESS.has(k) && k !== "$ref" && !COMBINATORS.includes(k)
+      )
+      if (dropped || (own(r, "type") && r.type !== "object")) budget.lossy.add("variant_keywords")
       if (!hasCombinator(r)) return [r]
       if (depth + 1 >= MAX_NESTING) {
         budget.lossy.add("nesting")
@@ -138,15 +183,18 @@ function flattenSchema(schema: Obj, root: Obj, depth: number, budget: Budget): O
       }
       return [flattenSchema(r, root, depth + 1, budget)]
     })
+  const listed = (k: string) => (Array.isArray(schema[k]) ? (schema[k] as unknown[]) : [])
   add(schema)
   const required = new Set(strings(schema.required))
-  for (const v of variants("allOf")) {
+  // A $ref beside the combinators (2019-09+) applies to every instance, like an allOf part.
+  const base = typeof schema.$ref === "string" ? [{ $ref: schema.$ref }] : []
+  for (const v of variants([...base, ...listed("allOf")])) {
     add(v)
     for (const r of strings(v.required)) required.add(r)
   }
   const shapes: string[] = []
   for (const k of ["anyOf", "oneOf"]) {
-    const vs = variants(k)
+    const vs = variants(listed(k))
     if (!vs.length) continue
     for (const v of vs) add(v, k)
     // A field is required only when every alternative requires it.
@@ -162,7 +210,8 @@ function flattenSchema(schema: Obj, root: Obj, depth: number, budget: Budget): O
     // An alternative that requires nothing makes every listed shape optional: no hint then.
     if (alts.length > 1 && !alts.includes("")) {
       const more = alts.length > MAX_SHAPES ? " | …" : ""
-      shapes.push(`one of: ${alts.slice(0, MAX_SHAPES).join(" | ")}${more}`)
+      const gloss = k === "oneOf" ? "exactly one of" : "at least one of"
+      shapes.push(`${gloss}: ${alts.slice(0, MAX_SHAPES).join(" | ")}${more}`)
     }
   }
   const properties: Obj = {}
@@ -171,7 +220,8 @@ function flattenSchema(schema: Obj, root: Obj, depth: number, budget: Budget): O
     if (d.all.length) parts.push(d.all.length > 1 ? { allOf: d.all } : d.all[0])
     for (const list of d.any.values()) {
       const part = list.length > 1 ? { anyOf: list } : list[0]
-      if (!parts.some((p) => canonical(p) === canonical(part))) parts.push(part)
+      const c = canonical(part)
+      if (!parts.some((p) => canonical(p) === c)) parts.push(part)
     }
     put(properties, name, parts.length > 1 ? { allOf: parts } : parts[0])
   }
@@ -440,7 +490,7 @@ export function anthropicRequest(a: {
     return {
       name: f.name,
       ...(f.description !== undefined ? { description: f.description } : {}),
-      input_schema: anthropicInputSchema(f.parameters),
+      input_schema: anthropicInputSchema(f.parameters, f.name),
     }
   })
   const cached = withAnthropicCache(tools, converted.system, converted.messages)
