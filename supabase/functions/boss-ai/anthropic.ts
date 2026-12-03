@@ -25,6 +25,235 @@ const ALWAYS_THINKS = new Set([
 // accuracy on a 300-call warm-cache probe (2026-11-02). A json_schema request keeps adaptive.
 const THINKING_OFF = new Set(["claude-haiku-5-5"])
 
+const COMBINATORS: readonly string[] = ["anyOf", "oneOf", "allOf"]
+const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v)
+const own = (o: Obj, k: string) => Object.hasOwn(o, k)
+const hasCombinator = (o: Obj) => COMBINATORS.some((k) => own(o, k))
+// Connector schemas are untrusted: assign as an own data property even for a key like "__proto__".
+const put = (o: Obj, k: string, v: unknown) =>
+  Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true })
+const strings = (v: unknown) =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []
+// Key-order-insensitive equality, so {type, format} and {format, type} are one definition. The
+// recursion is bounded: wire.ts refuses a tool schema deeper than 32 levels (schema_too_large),
+// and every value canonicalized here is a subtree of it.
+const canonical = (v: unknown): string =>
+  Array.isArray(v)
+    ? `[${v.map(canonical).join(",")}]`
+    : isObj(v)
+    ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(",")}}`
+    : JSON.stringify(v) ?? "null"
+const MAX_SHAPES = 8
+const MAX_NOTE = 600
+const MAX_REF_HOPS = 8
+const MAX_NESTING = 4
+// Variants resolved per tool: $ref fan-out could otherwise expand a request-sized schema
+// (already capped at 8,192 nodes by wire.ts) exponentially.
+const MAX_EXPANSIONS = 256
+// Keywords a variant may carry that flattening keeps (properties, required) or that say nothing
+// about validity; any other one in a variant (additionalProperties, if/then, not, ...) is dropped
+// and logged as lossy.
+const HARMLESS = new Set([
+  "type",
+  "properties",
+  "required",
+  "title",
+  "description",
+  "$schema",
+  "$id",
+  "$comment",
+  "$defs",
+  "definitions",
+  "examples",
+  "default",
+])
+// Warnings are per tool and reason, once per isolate, so a broken connector is named without a
+// line on every turn.
+const LOGGED = new Set<string>()
+const MAX_LOGGED = 1_000
+
+// Anthropic refuses a tool whose input_schema has anyOf/oneOf/allOf at the top level (400
+// "input_schema does not support oneOf, allOf, or anyOf at the top level") and the refusal fails
+// the WHOLE request, so one connector tool (MCP servers built on zod unions emit these) failed
+// every turn. Such a schema is flattened to a single object: every variant's properties, with
+// `required` = fields every alternative needs (allOf: any part needs). A property defined
+// differently keeps every definition nested (allowed below the top level): an allOf of the parts'
+// definitions, an anyOf of the alternatives', so a discriminated union is never narrowed to its
+// first branch. Variants that are local $refs (siblings override the target, as in 2019-09+) or
+// themselves combinators are resolved first; a $ref beside a top-level combinator applies like an
+// allOf part. A schema without top-level combinators passes through untouched (same object, so
+// prompt caching is unaffected); a missing or non-object schema becomes an empty object schema.
+// Known trade: per-branch constraints are not enforced on the flat schema. A discriminated union
+// accepts a mix of its branches (the hint names the required-field shapes, the connector still
+// validates), and a branch's other keywords (additionalProperties: false, if/then, not, boolean
+// variants) are dropped. Every such loss, and no properties recovered, an unresolved $ref, nesting
+// or budget exhausted, logs a `tool_schema_flatten` warning with the tool name and a reason, never
+// the schema. The added hint is capped at MAX_NOTE; the tool's own description is kept as given
+// (wire.ts bounds the schema at 64 KB).
+export function anthropicInputSchema(parameters: unknown, tool?: unknown): Obj {
+  if (!isObj(parameters)) return { type: "object", properties: {} }
+  let schema = parameters
+  if (!hasCombinator(schema) && typeof schema.$ref === "string") {
+    const target = resolveRef(schema, parameters)
+    if (target === schema || !hasCombinator(target)) return parameters
+    schema = target
+  }
+  if (!hasCombinator(schema)) return parameters
+  const lossy = new Set<string>()
+  const out = flattenSchema(schema, parameters, 0, { left: MAX_EXPANSIONS, lossy })
+  if (!Object.keys(out.properties as Obj).length) lossy.add("no_properties")
+  // Properties may be missing (none recovered, or a branch cut off by a limit or an unresolved
+  // $ref): the flat object must not also forbid every property it failed to list.
+  if (
+    out.additionalProperties === false &&
+    ["no_properties", "nesting", "budget", "unresolved_ref", "ref_hops"].some((r) => lossy.has(r))
+  ) delete out.additionalProperties
+  const name = typeof tool === "string" ? tool.slice(0, 128) : null
+  for (const reason of lossy) {
+    const key = `${name}\u0000${reason}`
+    // Once the set is full, unseen keys are not logged either: no line on every turn.
+    if (LOGGED.has(key) || LOGGED.size >= MAX_LOGGED) continue
+    LOGGED.add(key)
+    console.warn(JSON.stringify({ event: "tool_schema_flatten", tool: name, reason }))
+  }
+  return out
+}
+
+function resolveRef(v: Obj, root: Obj, lossy?: Set<string>): Obj {
+  for (let hops = 0; typeof v.$ref === "string"; hops++) {
+    if (hops === MAX_REF_HOPS) {
+      lossy?.add("ref_hops")
+      break
+    }
+    const m = /^#\/(definitions|\$defs)\/([^/]+)$/.exec(v.$ref)
+    const defs = m ? root[m[1]] : undefined
+    const target = m && isObj(defs) && own(defs, m[2]) ? defs[m[2]] : undefined
+    if (!isObj(target)) {
+      lossy?.add("unresolved_ref")
+      break
+    }
+    const { $ref: _ref, ...rest } = v
+    v = { ...target, ...rest }
+  }
+  return v
+}
+
+type Budget = { left: number; lossy: Set<string> }
+
+function flattenSchema(schema: Obj, root: Obj, depth: number, budget: Budget): Obj {
+  const out: Obj = {}
+  for (const [k, v] of Object.entries(schema)) {
+    if (!COMBINATORS.includes(k) && k !== "$ref") put(out, k, v)
+  }
+  // Per property: distinct definitions from the schema itself and its allOf parts (all apply),
+  // then one group per anyOf/oneOf (one alternative applies).
+  const defs = new Map<string, { all: unknown[]; any: Map<string, unknown[]> }>()
+  const add = (v: Obj, group?: string) => {
+    if (!isObj(v.properties)) return
+    for (const [name, sub] of Object.entries(v.properties)) {
+      let d = defs.get(name)
+      if (!d) defs.set(name, d = { all: [], any: new Map() })
+      let list = d.all
+      if (group) {
+        list = d.any.get(group) ?? []
+        d.any.set(group, list)
+      }
+      const c = canonical(sub)
+      if (!list.some((s) => canonical(s) === c)) list.push(sub)
+    }
+  }
+  // `loose` is set when a variant that may match anything (`true`) or one cut off by the budget
+  // was skipped: an alternative then exists that requires nothing we know of.
+  let loose = false
+  const variants = (list: unknown[]) =>
+    list.flatMap((v) => {
+      if (!isObj(v)) {
+        // A boolean variant (true/false) constrains nothing a flat object can express.
+        budget.lossy.add("variant_keywords")
+        if (v !== false) loose = true
+        return []
+      }
+      if (budget.left <= 0) {
+        budget.lossy.add("budget")
+        loose = true
+        return []
+      }
+      budget.left--
+      const r = resolveRef(v, root, budget.lossy)
+      const dropped = Object.keys(r).some((k) =>
+        !HARMLESS.has(k) && k !== "$ref" && !COMBINATORS.includes(k)
+      )
+      if (dropped || (own(r, "type") && r.type !== "object")) budget.lossy.add("variant_keywords")
+      if (!hasCombinator(r)) return [r]
+      if (depth + 1 >= MAX_NESTING) {
+        budget.lossy.add("nesting")
+        return [r]
+      }
+      return [flattenSchema(r, root, depth + 1, budget)]
+    })
+  const listed = (k: string) => (Array.isArray(schema[k]) ? (schema[k] as unknown[]) : [])
+  add(schema)
+  const required = new Set(strings(schema.required))
+  // A $ref beside the combinators (2019-09+) applies to every instance, like an allOf part.
+  const base = typeof schema.$ref === "string" ? [{ $ref: schema.$ref }] : []
+  for (const v of variants([...base, ...listed("allOf")])) {
+    add(v)
+    for (const r of strings(v.required)) required.add(r)
+  }
+  const shapes: string[] = []
+  for (const k of ["anyOf", "oneOf"]) {
+    loose = false
+    const vs = variants(listed(k))
+    if (!vs.length) continue
+    // A skipped `true` or cut-off alternative requires nothing: no common fields, no hint.
+    if (loose) {
+      for (const v of vs) add(v, k)
+      continue
+    }
+    for (const v of vs) add(v, k)
+    // A field is required only when every alternative requires it.
+    const reqs = vs.map((v) => new Set(strings(v.required)))
+    for (const r of reqs[0]) if (reqs.every((s) => s.has(r))) required.add(r)
+    // Keyed by the sorted names (["a","b"] and ["b","a"] are one shape), shown in schema order.
+    const shown = new Map<string, string>()
+    for (const s of reqs) {
+      const key = [...s].sort().join("+")
+      if (!shown.has(key)) shown.set(key, [...s].join("+"))
+    }
+    const alts = [...shown.values()]
+    // An alternative that requires nothing makes every listed shape optional: no hint then.
+    if (alts.length > 1 && !alts.includes("")) {
+      const more = alts.length > MAX_SHAPES ? " | …" : ""
+      const gloss = k === "oneOf" ? "exactly one of" : "at least one of"
+      shapes.push(`${gloss}: ${alts.slice(0, MAX_SHAPES).join(" | ")}${more}`)
+    }
+  }
+  const properties: Obj = {}
+  for (const [name, d] of defs) {
+    const parts: unknown[] = []
+    if (d.all.length) parts.push(d.all.length > 1 ? { allOf: d.all } : d.all[0])
+    for (const list of d.any.values()) {
+      const part = list.length > 1 ? { anyOf: list } : list[0]
+      const c = canonical(part)
+      if (!parts.some((p) => canonical(p) === c)) parts.push(part)
+    }
+    put(properties, name, parts.length > 1 ? { allOf: parts } : parts[0])
+  }
+  out.type = "object"
+  out.properties = properties
+  const kept = [...required].filter((r) => own(properties, r))
+  if (kept.length) out.required = kept
+  else delete out.required
+  if (shapes.length) {
+    let note = `Required fields, ${shapes.join("; ")}.`
+    if (note.length > MAX_NOTE) note = `${note.slice(0, MAX_NOTE - 1)}…`
+    out.description = typeof out.description === "string" && out.description
+      ? `${out.description} ${note}`
+      : note
+  }
+  return out
+}
+
 function thinkingFor(upstream: string, format?: Obj): Obj {
   if (!ALWAYS_THINKS.has(upstream)) return {}
   if (THINKING_OFF.has(upstream) && format?.type !== "json_schema") {
@@ -275,7 +504,7 @@ export function anthropicRequest(a: {
     return {
       name: f.name,
       ...(f.description !== undefined ? { description: f.description } : {}),
-      input_schema: f.parameters ?? { type: "object", properties: {} },
+      input_schema: anthropicInputSchema(f.parameters, f.name),
     }
   })
   const cached = withAnthropicCache(tools, converted.system, converted.messages)
