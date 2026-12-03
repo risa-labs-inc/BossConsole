@@ -28,61 +28,115 @@ const THINKING_OFF = new Set(["claude-haiku-5-5"])
 const COMBINATORS: readonly string[] = ["anyOf", "oneOf", "allOf"]
 const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v)
 const own = (o: Obj, k: string) => Object.hasOwn(o, k)
+const hasCombinator = (o: Obj) => COMBINATORS.some((k) => own(o, k))
 // Connector schemas are untrusted: assign as an own data property even for a key like "__proto__".
 const put = (o: Obj, k: string, v: unknown) =>
   Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true })
 const strings = (v: unknown) =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []
-const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
+// Key-order-insensitive equality, so {type, format} and {format, type} are one definition.
+const canonical = (v: unknown): string =>
+  Array.isArray(v)
+    ? `[${v.map(canonical).join(",")}]`
+    : isObj(v)
+    ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(",")}}`
+    : JSON.stringify(v) ?? "null"
 const MAX_SHAPES = 8
 const MAX_NOTE = 600
-const MAX_DEPTH = 4
+const MAX_REF_HOPS = 8
+const MAX_NESTING = 4
+// Variants resolved per tool: $ref fan-out could otherwise expand a request-sized schema
+// (already capped at 8,192 nodes by wire.ts) exponentially.
+const MAX_EXPANSIONS = 256
 
 // Anthropic refuses a tool whose input_schema has anyOf/oneOf/allOf at the top level (400
 // "input_schema does not support oneOf, allOf, or anyOf at the top level") and the refusal fails
 // the WHOLE request, so one connector tool (MCP servers built on zod unions emit these) failed
 // every turn. Such a schema is flattened to a single object: every variant's properties, with
-// `required` = fields every variant needs (allOf: any part needs). A property the variants define
-// differently keeps all definitions as a nested anyOf (allowed below the top level), so a
-// discriminated union is never narrowed to its first branch. Variants that are local $refs or
+// `required` = fields every alternative needs (allOf: any part needs). A property defined
+// differently keeps every definition nested (allowed below the top level): an allOf of the parts'
+// definitions, an anyOf of the alternatives', so a discriminated union is never narrowed to its
+// first branch. Variants that are local $refs (siblings override the target, as in 2019-09+) or
 // themselves combinators are resolved first. A schema without top-level combinators passes through
-// untouched (same object, so prompt caching is unaffected).
+// untouched (same object, so prompt caching is unaffected); a missing or non-object schema becomes
+// an empty object schema. Lossy flattening (no properties recovered, nesting or budget exhausted)
+// logs a `tool_schema_flatten` warning with a reason, never the schema.
 export function anthropicInputSchema(parameters: unknown): Obj {
   if (!isObj(parameters)) return { type: "object", properties: {} }
-  if (!COMBINATORS.some((k) => own(parameters, k))) return parameters
-  return flattenSchema(parameters, parameters, 0)
+  let schema = parameters
+  if (!hasCombinator(schema) && typeof schema.$ref === "string") {
+    const target = resolveRef(schema, parameters)
+    if (target === schema || !hasCombinator(target)) return parameters
+    schema = target
+  }
+  if (!hasCombinator(schema)) return parameters
+  const lossy = new Set<string>()
+  const out = flattenSchema(schema, parameters, 0, { left: MAX_EXPANSIONS, lossy })
+  if (!Object.keys(out.properties as Obj).length) {
+    lossy.add("no_properties")
+    // An object that may have no properties at all must not also forbid every other one.
+    if (out.additionalProperties === false) delete out.additionalProperties
+  }
+  for (const reason of lossy) console.warn(JSON.stringify({ event: "tool_schema_flatten", reason }))
+  return out
 }
 
-function resolveRef(v: Obj, root: Obj): Obj {
-  for (let hops = 0; hops < MAX_DEPTH && typeof v.$ref === "string"; hops++) {
+function resolveRef(v: Obj, root: Obj, lossy?: Set<string>): Obj {
+  for (let hops = 0; typeof v.$ref === "string"; hops++) {
+    if (hops === MAX_REF_HOPS) {
+      lossy?.add("ref_hops")
+      break
+    }
     const m = /^#\/(definitions|\$defs)\/([^/]+)$/.exec(v.$ref)
     const defs = m ? root[m[1]] : undefined
     const target = m && isObj(defs) && own(defs, m[2]) ? defs[m[2]] : undefined
-    if (!isObj(target)) break
+    if (!isObj(target)) {
+      lossy?.add("unresolved_ref")
+      break
+    }
     const { $ref: _ref, ...rest } = v
     v = { ...target, ...rest }
   }
   return v
 }
 
-function flattenSchema(schema: Obj, root: Obj, depth: number): Obj {
+type Budget = { left: number; lossy: Set<string> }
+
+function flattenSchema(schema: Obj, root: Obj, depth: number, budget: Budget): Obj {
   const out: Obj = {}
-  for (const [k, v] of Object.entries(schema)) if (!COMBINATORS.includes(k)) put(out, k, v)
-  const defs = new Map<string, unknown[]>()
-  const add = (v: Obj) => {
+  for (const [k, v] of Object.entries(schema)) {
+    if (!COMBINATORS.includes(k) && k !== "$ref") put(out, k, v)
+  }
+  // Per property: distinct definitions from the schema itself and its allOf parts (all apply),
+  // then one group per anyOf/oneOf (one alternative applies).
+  const defs = new Map<string, { all: unknown[]; any: Map<string, unknown[]> }>()
+  const add = (v: Obj, group?: string) => {
     if (!isObj(v.properties)) return
     for (const [name, sub] of Object.entries(v.properties)) {
-      const seen = defs.get(name)
-      if (!seen) defs.set(name, [sub])
-      else if (!seen.some((s) => same(s, sub))) seen.push(sub)
+      let d = defs.get(name)
+      if (!d) defs.set(name, d = { all: [], any: new Map() })
+      let list = d.all
+      if (group) {
+        list = d.any.get(group) ?? []
+        d.any.set(group, list)
+      }
+      if (!list.some((s) => canonical(s) === canonical(sub))) list.push(sub)
     }
   }
   const variants = (k: string) =>
-    (Array.isArray(schema[k]) ? (schema[k] as unknown[]) : []).filter(isObj).map((v) => {
-      const r = resolveRef(v, root)
-      return depth < MAX_DEPTH && COMBINATORS.some((c) => own(r, c))
-        ? flattenSchema(r, root, depth + 1)
-        : r
+    (Array.isArray(schema[k]) ? (schema[k] as unknown[]) : []).filter(isObj).flatMap((v) => {
+      if (budget.left <= 0) {
+        budget.lossy.add("budget")
+        return []
+      }
+      budget.left--
+      const r = resolveRef(v, root, budget.lossy)
+      if (!hasCombinator(r)) return [r]
+      if (depth + 1 >= MAX_NESTING) {
+        budget.lossy.add("nesting")
+        return [r]
+      }
+      return [flattenSchema(r, root, depth + 1, budget)]
     })
   add(schema)
   const required = new Set(strings(schema.required))
@@ -94,19 +148,32 @@ function flattenSchema(schema: Obj, root: Obj, depth: number): Obj {
   for (const k of ["anyOf", "oneOf"]) {
     const vs = variants(k)
     if (!vs.length) continue
-    vs.forEach(add)
+    for (const v of vs) add(v, k)
     // A field is required only when every alternative requires it.
     const reqs = vs.map((v) => new Set(strings(v.required)))
     for (const r of reqs[0]) if (reqs.every((s) => s.has(r))) required.add(r)
-    const alts = [...new Set(reqs.map((s) => [...s].join("+")))].filter(Boolean)
-    if (alts.length > 1) {
+    // Keyed by the sorted names (["a","b"] and ["b","a"] are one shape), shown in schema order.
+    const shown = new Map<string, string>()
+    for (const s of reqs) {
+      const key = [...s].sort().join("+")
+      if (!shown.has(key)) shown.set(key, [...s].join("+"))
+    }
+    const alts = [...shown.values()]
+    // An alternative that requires nothing makes every listed shape optional: no hint then.
+    if (alts.length > 1 && !alts.includes("")) {
       const more = alts.length > MAX_SHAPES ? " | …" : ""
       shapes.push(`one of: ${alts.slice(0, MAX_SHAPES).join(" | ")}${more}`)
     }
   }
   const properties: Obj = {}
-  for (const [name, subs] of defs) {
-    put(properties, name, subs.length > 1 ? { anyOf: subs } : subs[0])
+  for (const [name, d] of defs) {
+    const parts: unknown[] = []
+    if (d.all.length) parts.push(d.all.length > 1 ? { allOf: d.all } : d.all[0])
+    for (const list of d.any.values()) {
+      const part = list.length > 1 ? { anyOf: list } : list[0]
+      if (!parts.some((p) => canonical(p) === canonical(part))) parts.push(part)
+    }
+    put(properties, name, parts.length > 1 ? { allOf: parts } : parts[0])
   }
   out.type = "object"
   out.properties = properties

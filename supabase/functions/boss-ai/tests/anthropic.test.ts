@@ -769,3 +769,118 @@ Deno.test("anthropic: tool wire mapping flattens input_schema", () => {
   assert(!Object.hasOwn(tools[0].input_schema as Obj, "anyOf"))
   assertEquals(tools[1].input_schema, { type: "object", properties: {} })
 })
+
+Deno.test("anthropic: allOf conflicts intersect, alternatives unite, equal definitions merge", () => {
+  const flat = anthropicInputSchema({
+    properties: { x: { type: "string" }, y: { type: "string" } },
+    allOf: [{ properties: { x: { maxLength: 5 } } }],
+    anyOf: [
+      { properties: { y: { type: "string" }, z: { type: "string", format: "uri" } } },
+      { properties: { z: { format: "uri", type: "string" } }, required: ["z"] },
+      { properties: { z: { type: "number" } } },
+    ],
+  })
+  assertEquals(flat.properties, {
+    x: { allOf: [{ type: "string" }, { maxLength: 5 }] },
+    // Same definition from the schema and an alternative: kept once.
+    y: { type: "string" },
+    // Key order does not make two definitions distinct.
+    z: { anyOf: [{ type: "string", format: "uri" }, { type: "number" }] },
+  })
+  // One alternative requires nothing, so no shape is mandatory and no hint is given.
+  assert(!Object.hasOwn(flat, "description"))
+  assert(!Object.hasOwn(flat, "required"))
+})
+
+Deno.test("anthropic: the shape hint ignores required order and both groups are named", () => {
+  const flat = anthropicInputSchema({
+    anyOf: [
+      { properties: { a: {}, b: {} }, required: ["a", "b"] },
+      { properties: { a: {}, b: {} }, required: ["b", "a"] },
+      { properties: { c: {} }, required: ["c"] },
+    ],
+    oneOf: [{ properties: { d: {} }, required: ["d"] }, { properties: { e: {} }, required: ["e"] }],
+  })
+  assertEquals(flat.description, "Required fields, one of: a+b | c; one of: d | e.")
+  // The note is capped.
+  const long = anthropicInputSchema({
+    anyOf: Array.from({ length: 4 }, (_, i) => ({
+      properties: { [`${"x".repeat(200)}${i}`]: {} },
+      required: [`${"x".repeat(200)}${i}`],
+    })),
+  })
+  assertEquals(String(long.description).length, 600)
+  assert(String(long.description).endsWith("…"))
+})
+
+Deno.test("anthropic: flattening is deterministic", () => {
+  const schema = {
+    anyOf: [
+      { properties: { k: { const: "a" }, v: { type: "string" } }, required: ["k", "v"] },
+      { properties: { k: { const: "b" }, w: { type: "number" } }, required: ["k", "w"] },
+    ],
+  }
+  const a = JSON.stringify(anthropicInputSchema(schema))
+  assertEquals(JSON.stringify(anthropicInputSchema(structuredClone(schema))), a)
+})
+
+Deno.test("anthropic: $ref cycles, deep nesting and fan-out are bounded", () => {
+  const cycle = anthropicInputSchema({
+    definitions: { A: { $ref: "#/definitions/B" }, B: { $ref: "#/definitions/A" } },
+    allOf: [{ $ref: "#/definitions/A" }, { properties: { ok: {} } }],
+  })
+  assertEquals(cycle.properties, { ok: {} })
+  let deep: Obj = { properties: { leaf: {} } }
+  for (let i = 0; i < 6; i++) deep = { anyOf: [deep, { properties: { [`l${i}`]: {} } }] }
+  const flat = anthropicInputSchema(deep)
+  // Levels past the nesting limit keep only their own properties.
+  assertEquals(Object.keys(flat.properties as Obj), ["l2", "l3", "l4", "l5"])
+  for (const v of Object.values(flat.properties as Obj)) assert(!hasCombinator(v as Obj))
+  // $ref fan-out: 40^4 expansions without a budget.
+  const wide = Array.from({ length: 40 }, () => ({ $ref: "#/$defs/A" }))
+  const fan = anthropicInputSchema({ $defs: { A: { anyOf: wide } }, anyOf: wide })
+  assertEquals(fan.type, "object")
+})
+
+Deno.test("anthropic: non-object alternatives and a top-level $ref", () => {
+  const scalar = anthropicInputSchema({
+    additionalProperties: false,
+    anyOf: [{ type: "string" }, { type: "number" }],
+  })
+  // Callable, if loosely typed, instead of an object that forbids every argument.
+  assertEquals(scalar, { type: "object", properties: {} })
+  const ref = anthropicInputSchema({
+    $ref: "#/definitions/Call",
+    definitions: {
+      Call: { anyOf: [{ properties: { a: {} }, required: ["a"] }, { properties: { b: {} } }] },
+    },
+  })
+  assert(!Object.hasOwn(ref, "$ref") && !Object.hasOwn(ref, "anyOf"))
+  assertEquals(ref.properties, { a: {}, b: {} })
+  // A top-level $ref to a plain object is left as it was.
+  const plainRef = { $ref: "#/definitions/P", definitions: { P: { properties: { a: {} } } } }
+  assert(anthropicInputSchema(plainRef) === plainRef)
+})
+
+Deno.test("anthropic: tool wire mapping flattens oneOf and allOf too", () => {
+  const out = body({
+    messages: [{ role: "user", content: "hi" }],
+    tools: [
+      {
+        type: "function",
+        function: { name: "o", parameters: { oneOf: [{ properties: { a: {} } }] } },
+      },
+      {
+        type: "function",
+        function: { name: "l", parameters: { allOf: [{ properties: { b: {} } }] } },
+      },
+    ],
+  })
+  const schemas = (out.tools as Obj[]).map((t) => t.input_schema as Obj)
+  assertEquals(schemas, [
+    { type: "object", properties: { a: {} } },
+    { type: "object", properties: { b: {} } },
+  ])
+})
+
+const hasCombinator = (o: Obj) => ["anyOf", "oneOf", "allOf"].some((k) => Object.hasOwn(o, k))
