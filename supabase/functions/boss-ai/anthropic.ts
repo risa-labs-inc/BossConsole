@@ -25,6 +25,67 @@ const ALWAYS_THINKS = new Set([
 // accuracy on a 300-call warm-cache probe (2026-11-02). A json_schema request keeps adaptive.
 const THINKING_OFF = new Set(["claude-haiku-5-5"])
 
+const COMBINATORS = ["anyOf", "oneOf", "allOf"] as const
+const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v)
+
+// Anthropic refuses a tool whose input_schema has anyOf/oneOf/allOf at the top level (400
+// "input_schema does not support oneOf, allOf, or anyOf at the top level") and the refusal fails
+// the WHOLE request, so one connector tool (MCP servers built on zod unions emit these) failed
+// every turn. Such a schema is flattened to a single object: every variant's properties, with
+// `required` = fields every variant needs (allOf: any part needs). A schema without top-level
+// combinators passes through untouched (same object, so prompt caching is unaffected).
+export function anthropicInputSchema(parameters: unknown): Obj {
+  if (!isObj(parameters)) return { type: "object", properties: {} }
+  if (!COMBINATORS.some((k) => k in parameters) && parameters.type === "object") return parameters
+  const out: Obj = {}
+  for (const [k, v] of Object.entries(parameters)) {
+    if (!(COMBINATORS as readonly string[]).includes(k)) out[k] = v
+  }
+  const properties: Obj = isObj(parameters.properties) ? { ...parameters.properties } : {}
+  let required = new Set(
+    Array.isArray(parameters.required)
+      ? parameters.required.filter((r) => typeof r === "string")
+      : [],
+  )
+  const variantsOf = (k: string) =>
+    Array.isArray(parameters[k]) ? (parameters[k] as unknown[]).filter(isObj) : []
+  const merge = (v: Obj) => {
+    if (!isObj(v.properties)) return
+    for (const [name, sub] of Object.entries(v.properties)) {
+      if (!(name in properties)) properties[name] = sub
+    }
+  }
+  const req = (v: Obj) =>
+    new Set(Array.isArray(v.required) ? v.required.filter((r) => typeof r === "string") : [])
+  for (const v of variantsOf("allOf")) {
+    merge(v)
+    for (const r of req(v)) required.add(r)
+  }
+  const shapes: string[] = []
+  for (const k of ["anyOf", "oneOf"]) {
+    const variants = variantsOf(k)
+    if (!variants.length) continue
+    variants.forEach(merge)
+    // A field is required only when every alternative requires it.
+    const common = variants.map(req).reduce((a, b) => new Set([...a].filter((x) => b.has(x))))
+    required = new Set([...required, ...common])
+    const alts = variants.map((v) => [...req(v)].join("+")).filter(Boolean)
+    if (alts.length > 1) shapes.push(`one of: ${alts.join(" | ")}`)
+  }
+  out.type = "object"
+  out.properties = properties
+  const kept = [...required].filter((r) => r in properties)
+  if (kept.length) out.required = kept
+  else delete out.required
+  if (shapes.length) {
+    const note = `Required fields, ${shapes.join("; ")}.`
+    out.description = typeof out.description === "string" && out.description
+      ? `${out.description} ${note}`
+      : note
+  }
+  return out
+}
+
 function thinkingFor(upstream: string, format?: Obj): Obj {
   if (!ALWAYS_THINKS.has(upstream)) return {}
   if (THINKING_OFF.has(upstream) && format?.type !== "json_schema") {
@@ -275,7 +336,7 @@ export function anthropicRequest(a: {
     return {
       name: f.name,
       ...(f.description !== undefined ? { description: f.description } : {}),
-      input_schema: f.parameters ?? { type: "object", properties: {} },
+      input_schema: anthropicInputSchema(f.parameters),
     }
   })
   const cached = withAnthropicCache(tools, converted.system, converted.messages)

@@ -622,3 +622,48 @@ Deno.test("anthropic: breakpoints skip a trailing system message and land on the
   assertEquals((out.messages as Obj[]).map((m) => m.role), ["user", "assistant", "user", "system"])
   assert(!JSON.stringify((out.messages as Obj[])[3]).includes("cache_control"))
 })
+
+Deno.test("anthropic: top-level anyOf/oneOf/allOf schemas are flattened, others untouched", async () => {
+  const { anthropicInputSchema } = await import("../anthropic.ts")
+  const plain = { type: "object", properties: { x: { type: "string" } }, required: ["x"] }
+  assert(anthropicInputSchema(plain) === plain)
+  assertEquals(anthropicInputSchema(undefined), { type: "object", properties: {} })
+  // zod-style union of two call shapes (what an MCP connector sent: tools.101 rejected upstream)
+  const union = {
+    $schema: "http://json-schema.org/draft-07/schema#",
+    anyOf: [
+      {
+        type: "object",
+        properties: { assistantId: { type: "string" }, phone: { type: "string" } },
+        required: ["assistantId", "phone"],
+      },
+      {
+        type: "object",
+        properties: { squadId: { type: "string" }, phone: { type: "string" } },
+        required: ["squadId", "phone"],
+      },
+    ],
+  }
+  const flat = anthropicInputSchema(union)
+  for (const k of ["anyOf", "oneOf", "allOf"]) assert(!(k in flat))
+  assertEquals(flat.type, "object")
+  assertEquals(Object.keys(flat.properties as Obj), ["assistantId", "phone", "squadId"])
+  assertEquals(flat.required, ["phone"])
+  assert(String(flat.description).includes("assistantId+phone | squadId+phone"))
+  const all = anthropicInputSchema({
+    type: "object",
+    properties: { a: { type: "string" } },
+    allOf: [{ properties: { b: { type: "number" } }, required: ["b"] }],
+  })
+  assertEquals(all, {
+    type: "object",
+    properties: { a: { type: "string" }, b: { type: "number" } },
+    required: ["b"],
+  })
+  // Wire mapping uses it.
+  const out = body({
+    messages: [{ role: "user", content: "hi" }],
+    tools: [{ type: "function", function: { name: "u", parameters: union } }],
+  })
+  assert(!("anyOf" in ((out.tools as Obj[])[0].input_schema as Obj)))
+})
