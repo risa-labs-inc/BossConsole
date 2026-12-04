@@ -119,7 +119,7 @@ class LastSessionCoordinator internal constructor(
         // and neither does one closing while others are still open - that was the
         // bug.
         val pending = liveWindows[windowId]
-        if (pending != null && !pending.canSave()) recoveryProtected.set(true)
+        if (pending?.isPrimary == true && !pending.canSave()) recoveryProtected.set(true)
         val window = liveWindows.remove(windowId)
         return if (window == null || liveWindows.isNotEmpty()) {
             logger.debug(
@@ -154,8 +154,7 @@ class LastSessionCoordinator internal constructor(
 
     /**
      * Whether [windowId] may keep the recovery files current during the session: it is the window
-     * a shutdown at this moment would write for, and no live window is protecting a refused
-     * restore.
+     * a shutdown at this moment would write for, and the primary's original recovery files are safe.
      *
      * The layout watcher asks before every in-session write, so the files have ONE writer role
      * during the session as well as at its end. Every window's watcher used to write
@@ -165,14 +164,13 @@ class LastSessionCoordinator internal constructor(
      * that crashed, and restore reads it first. The owner now writes the record and the set
      * together, which is what this class does at shutdown too.
      *
-     * "Protecting a refused restore" reaches a little further than the words: a window that
-     * closes before its own restore has finished latches the same protection, because `canSave`
-     * cannot tell "refused" from "not finished yet". From then on no window writes either file
-     * in-session for the rest of the process, exactly as the shutdown write already refuses to.
+     * An unfinished secondary has no original startup snapshot to protect. It must not stop
+     * the primary's checkpoints or leave a permanent protection latch when it closes.
      */
     fun ownsSessionRecord(windowId: String): Boolean {
-        if (recoveryProtected.get() || liveWindows.values.any { !it.canSave() }) return false
-        return recordOwner()?.key == windowId
+        if (recoveryProtected.get()) return false
+        val owner = recordOwner()
+        return owner != null && owner.key == windowId && owner.value.canSave()
     }
 
     /**
@@ -195,7 +193,7 @@ class LastSessionCoordinator internal constructor(
      * false, is logged through [reportInSessionFailure] and answered false. The caller is a
      * window's layout watcher, and an exception escaping into it would end the watcher for the
      * rest of that window's life - no unsaved marks, no recovery files - with nothing in the log.
-     * The ownership check is inside the catch too: it runs every live window's `canSave`, which
+     * The ownership check is inside the catch too: it runs the record owner's `canSave`, which
      * reads that window's state.
      */
     // Any failure, the set's serialization included, must be logged rather than end the watcher.
@@ -262,10 +260,10 @@ class LastSessionCoordinator internal constructor(
         window: LiveWindow,
         trigger: String,
     ): Boolean {
-        // Check every live window before selecting a writer: the primary may have refused
-        // restoration while a secondary is the last disposer or the shutdown-hook candidate.
-        if (!window.canSave() || liveWindows.values.any { !it.canSave() }) recoveryProtected.set(true)
-        if (recoveryProtected.get()) return false
+        // Only the primary restores the app-level snapshot. An incomplete secondary owns no
+        // original recovery data and must not permanently disable a healthy primary.
+        if (liveWindows.values.any { it.isPrimary && !it.canSave() }) recoveryProtected.set(true)
+        if (recoveryProtected.get() || !window.canSave()) return false
         // The owner's in-session write takes the same lock; see [writeInSession].
         return synchronized(writeLock) { claimAndWrite(windowId, window, trigger) }
     }

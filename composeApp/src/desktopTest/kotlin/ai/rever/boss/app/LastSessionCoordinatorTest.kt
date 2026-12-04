@@ -97,6 +97,21 @@ class LastSessionCoordinatorTest {
         assertTrue(recorder.saved.isEmpty())
     }
 
+    @Test
+    fun `an incomplete secondary cannot stop primary checkpoints or latch protection on close`() {
+        val records = mutableListOf<LayoutWorkspace>()
+        val coordinator = LastSessionCoordinator(save = { true }, saveRecord = { records.add(it) })
+        val fresh = layoutNamed("fresh")
+        coordinator.register("primary", true) { fresh }
+        coordinator.register("secondary", false, canSave = { false }) { layoutNamed("unfinished") }
+
+        assertTrue(coordinator.writeInSession("primary", fresh, null))
+        assertFalse(coordinator.onWindowDisposed("secondary"))
+        assertTrue(coordinator.writeInSession("primary", fresh, null))
+        assertTrue(coordinator.saveOnProcessExit())
+        assertEquals(2, records.size)
+    }
+
     private fun LastSessionCoordinator.registerWindow(
         windowId: String,
         isFirstWindow: Boolean = false,

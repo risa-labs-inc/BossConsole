@@ -27,7 +27,7 @@ import kotlinx.coroutines.withContext
  * watcher before the coordinator hears of the close, and without it a cancel that landed before the
  * IO dispatch would drop the window's last change unwritten.
  *
- * No [Exception] escapes from here: not from the ownership check (it runs every live window's
+ * No [Exception] escapes from here: not from the ownership check (it runs the record owner's
  * `canSave`), not from the set builder, not from the pair or the bookkeeping after it. The caller is
  * the layout watcher, and an exception escaping into it would end the watcher for the rest of the
  * window's life. A failure is logged through [LastSessionCoordinator.reportInSessionFailure] - at
@@ -40,7 +40,7 @@ import kotlinx.coroutines.withContext
  * recovery copy. False is also the answer in the one case where the record did land: the note
  * after it threw. No caller reads the difference.
  */
-// A throw from the ownership check (another window's state), the set builder, the pair or the
+// A throw from the ownership check (the owner's state), the set builder, the pair or the
 // note after it must never end the watcher; cancellation still propagates.
 @Suppress("TooGenericExceptionCaught")
 internal suspend fun writeInSessionRecovery(

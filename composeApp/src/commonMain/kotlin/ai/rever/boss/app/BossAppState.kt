@@ -241,6 +241,11 @@ internal class BossAppState(
     var workspaceRestorationComplete by mutableStateOf(!isFirstWindow)
     var workspaceRestorationStarted by mutableStateOf(false)
     var sessionRestoreRefused by mutableStateOf(false)
+    var sessionRecoveryArchivePath by mutableStateOf<String?>(null)
+
+    /** A refused original must be preserved before new work may replace the recovery files. */
+    val canCheckpointSession: Boolean
+        get() = workspaceRestorationComplete && (!sessionRestoreRefused || sessionRecoveryArchivePath != null)
 
     /**
      * The project path startup restored from Last Session, if any.

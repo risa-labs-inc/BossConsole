@@ -1,5 +1,6 @@
 package ai.rever.boss.components.bars.horizontal
 
+import ai.rever.boss.app.SessionRecoveryStatusItem
 import ai.rever.boss.components.bars.ChromeBar
 import ai.rever.boss.components.bars.getBarScrollbarConfig
 import ai.rever.boss.components.bars.horizontalScrollWithScrollbar
@@ -268,6 +269,8 @@ fun BossRightBottomBar() {
     // the current one, and the policy/approval decision behind it, was reachable only by
     // opening the rotated MCP ledger file in a text editor.
     McpActivityStatusItem()
+
+    SessionRecoveryStatusItem()
 
     // Status message (temporary messages like "Space Saved")
     val statusMessage by StatusMessageManager.currentMessage.collectAsState()
