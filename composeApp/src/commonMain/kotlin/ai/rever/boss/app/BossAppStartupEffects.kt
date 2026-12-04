@@ -159,7 +159,7 @@ internal fun BossAppStartupEffects(state: BossAppState) {
         LastSessionCoordinator.instance.register(
             windowId = windowId,
             isFirstWindow = isFirstWindow,
-            canSave = { state.workspaceRestorationComplete && !state.sessionRestoreRefused },
+            canSave = { state.canCheckpointSession },
             // Every Space this window is running, and which one is showing - so a restart brings
             // the whole window back rather than the one Space that happened to be on screen.
             // Even one Space needs a set to preserve its id; see `sessionSetOf`.
@@ -606,7 +606,8 @@ internal fun BossAppStartupEffects(state: BossAppState) {
 
                 // Handle workspace restoration - only process when configs are loaded (non-empty)
                 // Empty configs might mean either "loading" or "fresh install" - we use timeout for fresh install
-                if (configs.isNotEmpty() && workspaceManager.currentWorkspace.value == null) {
+                val canStartRestoration = !isFirstWindow || !state.workspaceRestorationStarted
+                if (configs.isNotEmpty() && workspaceManager.currentWorkspace.value == null && canStartRestoration) {
                     // Only load "Last Session" for the first window (app startup)
                     // New windows should start fresh (Issue #129)
                     if (isFirstWindow) {
@@ -669,12 +670,9 @@ internal fun BossAppStartupEffects(state: BossAppState) {
 
                         // Mark workspace restoration as complete (for auto-show dialog logic)
                         if (state.sessionRestoreRefused) {
-                            ai.rever.boss.components.bars.horizontal.StatusMessageManager.showMessage(
-                                "Some saved tabs could not be restored. The recovery record is protected; " +
-                                    "save new work as a Space before quitting, " +
-                                    "then restore the missing plugins and restart.",
-                                durationMs = 15_000,
-                            )
+                            state.sessionRecoveryArchivePath =
+                                withContext(Dispatchers.IO) { SessionRecoveryArchive().preserve() }
+                            SessionRecoveryNotice.publish(state.sessionRecoveryArchivePath)
                         }
                         state.workspaceRestorationComplete = true
 
@@ -828,10 +826,12 @@ internal fun BossAppStartupEffects(state: BossAppState) {
         // its own source. A change visible to both costs one extra extract and no more: the
         // downstream is idempotent, and a duplicate only reschedules the settle delay.
         merge(
-            snapshotFlow { extract() },
+            // Observe readiness too: prime the restored baseline when preservation completes,
+            // rather than mistaking the user's first later edit for the initial snapshot.
+            snapshotFlow { if (state.canCheckpointSession) extract() else null },
             splitViewState.tabListChanges().map { extract() },
         ).onEach { currentLayout ->
-            if (!state.workspaceRestorationComplete || state.sessionRestoreRefused) return@onEach
+            if (currentLayout == null || !state.canCheckpointSession) return@onEach
             latestLayout = currentLayout
             reportUnsaved()
 
@@ -856,7 +856,7 @@ internal fun BossAppStartupEffects(state: BossAppState) {
             saveJob =
                 launch {
                     delay(LAYOUT_SETTLE_MS)
-                    if (state.sessionRestoreRefused) return@launch
+                    if (!state.canCheckpointSession) return@launch
 
                     // Recovery snapshots only - never the named Space the
                     // user is working in, whose file is written by an explicit save alone. See

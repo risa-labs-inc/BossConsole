@@ -487,14 +487,14 @@ class InSessionRecoveryTest {
         }
 
     @Test
-    fun `a throw from another window's ownership check never escapes into the watcher`() =
+    fun `a throw from the owner readiness check never escapes into the watcher`() =
         runBlocking<Unit> {
             val dir = directory()
             val manager = session(dir)
             val broken = AtomicBoolean(true)
-            val coordinator = wired(manager).window("primary", primary = true)
-            // The secondary's state throws when read, as a window torn down mid-read might.
-            coordinator.register("secondary", isFirstWindow = false, canSave = {
+            val coordinator = wired(manager)
+            // The owner's state throws when read, as a window torn down mid-read might.
+            coordinator.register("primary", isFirstWindow = true, canSave = {
                 check(!broken.get()) { "window state gone" }
                 true
             }) { record("unused") }
