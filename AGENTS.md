@@ -2897,3 +2897,18 @@ The current split tree may contain live tabs while `currentWorkspaceId` is null.
 inventories must include that tree using a window-local `unsaved-window-<windowId>` identity,
 without assigning or persisting a workspace. Browser lookup matches the shared `TabInfo.id`;
 dynamic browser tabs are not instances of the host's built-in `FluckTabInfo`.
+
+## Persistent browser profiles survive recovery
+
+`FluckEngine` always opens the selected profile. A profile-in-use failure may retry that
+same path after `BrowserProfileRecovery` proves a same-host singleton owner has exited;
+it never creates a throwaway profile. Uncertain, foreign-host, regular-file, and live
+locks are retained. A native Chromium owner is not a stale owner merely because its
+executable is not Java. Recovery errors use the existing browser error and Retry Engine UI.
+
+Startup, engine recreation, and selected-profile reset do not delete other profile
+directories. Legacy `browser-profile-<timestamp>` folders can contain authenticated
+sessions entered during old fallback behavior. Retain them for deliberate recovery;
+a name or age alone cannot establish that their data is disposable. Explicit profile
+reset remains scoped to the selected profile. Test with synthetic profiles and the
+Gradle test home's isolated settings, never a live Chromium profile.
