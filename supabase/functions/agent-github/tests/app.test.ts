@@ -128,7 +128,7 @@ Deno.test("link: agents.evolve records the repo Max created; outsiders see 404, 
 
 Deno.test("link: malformed repos, ids and versions are refused; another agent's repo is refused", async () => {
   const w = world();
-  for (const repo of ["acme", "a/b/c", "-x/y", "acme/..", "acme/x.git", "acme/has space", 7]) {
+  for (const repo of ["acme", "a/b/c", "-x/y", "acme/..", "acme/.github", "acme/-x", "acme/x.git", "acme/has space", `${"o".repeat(40)}/x`, 7]) {
     assertEquals((await w.link({ repo })).status, 400, String(repo));
   }
   assertEquals((await w.link({ repo_id: 0 })).body.error, "invalid_repo_id");

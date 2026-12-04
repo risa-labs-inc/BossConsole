@@ -1,6 +1,6 @@
 -- Agents built from the org's own Max (no GitHub App): engine repos/builds RLS, Max-built uploads, version pins, provisioner read, audit.
 begin;
-select plan(30);
+select plan(32);
 
 -- a1 owner, a2 agent manager (publish), a3 agent editor (view only here), b1 owner of another org, p1 provisioner.
 insert into auth.users (id, email, email_confirmed_at) values
@@ -74,6 +74,10 @@ select ok(not (select main_protected from public.agent_engine_repos where agent_
 -- ---- constraints ----
 select throws_ok($$ insert into public.agent_engine_repos (agent_id, org_id, repo_owner, repo_name, repo_id)
     values (pg_temp.id('agent'), pg_temp.id('org'), 'eng-inc', '..', 1) $$, '23514', null, 'a dot-dot repo name is refused');
+select throws_ok($$ insert into public.agent_engine_repos (agent_id, org_id, repo_owner, repo_name, repo_id)
+    values (pg_temp.id('agent'), pg_temp.id('org'), 'eng-inc', '.github', 2) $$, '23514', null, 'a repo name the provisioner refuses (leading dot) is refused');
+select throws_ok($$ update public.agent_engine_builds set repo = repeat('o', 40) || '/engagent-max' where run_id = 900 $$, '23514', null,
+    'a build repo owner longer than GitHub allows (39) is refused');
 select throws_ok($$ update public.agent_engine_builds set commit_sha = 'nope' where run_id = 900 $$, '23514', null,
     'a commit must be a full sha');
 select throws_ok($$ update public.agent_engine_builds set source = 'laptop' where run_id = 900 $$, '23514', null,

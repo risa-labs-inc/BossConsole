@@ -13,7 +13,8 @@ import { checkEngineJar, EngineCheckError, MAX_ENGINE_BYTES, sha256Hex } from ".
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
-const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
+// Same as the provisioner and Max (RepoEnginePin): a name the pod would refuse is never linked.
+const REPO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const SEMVER = /^\d+\.\d+\.\d+$/;
 const SHA1 = /^[0-9a-f]{40}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
