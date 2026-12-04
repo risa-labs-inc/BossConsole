@@ -2,6 +2,10 @@ package ai.rever.boss.window
 
 import ai.rever.boss.utils.logging.BossLogger
 import ai.rever.boss.utils.logging.LogCategory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -10,6 +14,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.launch
 
 /**
  * Handler for menu actions that need to be processed by BossApp.
@@ -49,6 +54,7 @@ object MenuActionsHandler {
         NEXT,
         PREVIOUS,
         COMMIT,
+        CANCEL,
 
         /**
          * Step in tab-bar order regardless of the configured TabSwitchMode, and start no MRU
@@ -62,6 +68,7 @@ object MenuActionsHandler {
     // Single ordered stream for Ctrl+Tab so a step is always delivered before its commit.
     private val _tabSwitchEvents = MutableSharedFlow<Pair<String, TabSwitchAction>>(extraBufferCapacity = 10)
     val tabSwitchEvents: SharedFlow<Pair<String, TabSwitchAction>> = _tabSwitchEvents.asSharedFlow()
+    private val tabCycleCompletionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /**
      * Select a tab by position: (windowId, index), where index -1 means "the last tab"
@@ -397,7 +404,24 @@ object MenuActionsHandler {
      * @param windowId The ID of the window where the action was triggered
      */
     fun triggerCommitTabCycle(windowId: String) {
-        _tabSwitchEvents.tryEmit(windowId to TabSwitchAction.COMMIT)
+        finishTabCycle(windowId, TabSwitchAction.COMMIT)
+    }
+
+    /** Escape dismisses a pending preview without activating its highlighted tab. */
+    fun triggerCancelTabCycle(windowId: String) {
+        finishTabCycle(windowId, TabSwitchAction.CANCEL)
+    }
+
+    private fun finishTabCycle(
+        windowId: String,
+        action: TabSwitchAction,
+    ) {
+        // A busy UI can fill the step buffer. Dropping its release leaves the HUD stuck.
+        // Enter emit synchronously so a waiting completion stays behind accepted steps;
+        // suspend rather than block the event thread until collectors have room again.
+        tabCycleCompletionScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            _tabSwitchEvents.emit(windowId to action)
+        }
     }
 
     /**

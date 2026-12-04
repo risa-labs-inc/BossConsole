@@ -1689,8 +1689,8 @@ class BossTabsComponent(
 
     // Snapshot of the cycle order while an MRU cycle is in progress (hold-modifier,
     // tap-Tab, commit on release); null when no cycle is active.
-    private var tabCycleOrder: List<String>? = null
-    private var tabCyclePointer: Int = 0
+    private var tabCycleOrder by mutableStateOf<List<String>?>(null)
+    private var tabCyclePointer by mutableStateOf(0)
 
     // Listener for tab type unregistration
     private val unregisterListener: (ai.rever.boss.plugin.api.TabTypeId) -> Unit = { typeId ->
@@ -2386,20 +2386,25 @@ class BossTabsComponent(
         if (order.isEmpty()) return
         val step = if (forward) 1 else -1
         tabCyclePointer = ((tabCyclePointer + step) % order.size + order.size) % order.size
-        val targetIndex = tabs.indexOfFirst { it.id == order[tabCyclePointer] }
-        // Move selection without reordering MRU; commitTabCycle() promotes the landed tab.
-        if (targetIndex >= 0) tabsNavigation.selectTab(targetIndex)
+        // Preview only. Selecting here mounts every intermediate plugin while the picker is
+        // held, so one slow tab can stall input before the modifier release is processed.
     }
 
     /**
      * Commit an in-progress MRU cycle (called when the cycling modifier is released):
-     * promote the landed tab to the front of the MRU order and end the cycle.
+     * activate only the highlighted candidate and promote it to the front of the MRU order.
      * No-op when no cycle is active (e.g. positional mode).
      */
     fun commitTabCycle() {
-        tabCycleOrder ?: return
+        val targetId = tabCycleOrder?.getOrNull(tabCyclePointer) ?: return
         tabCycleOrder = null
-        tabsState.value.activeTab?.let { recordTabUsage(it.id) }
+        val targetIndex = tabsState.value.tabs.indexOfFirst { it.id == targetId }
+        if (targetIndex >= 0) selectTab(targetIndex)
+    }
+
+    /** Dismiss the preview without activating an intermediate tab or changing MRU order. */
+    fun cancelTabCycle() {
+        tabCycleOrder = null
     }
 
     /**
