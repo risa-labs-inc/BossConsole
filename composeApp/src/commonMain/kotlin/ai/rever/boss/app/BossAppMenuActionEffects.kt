@@ -857,11 +857,16 @@ internal fun wireSaveWorkspaceMenuEffect(
         }
     }
 
-    fun reportSaved(savedWorkspace: LayoutWorkspace) {
+    fun reportSaved(
+        savedWorkspace: LayoutWorkspace,
+        selectionRevision: Long,
+    ) {
         // The write finished long after the window acted; rebind only if this is
         // still the state the window registered.
         if (SplitViewStateRegistry.getState(windowId) === splitViewState) {
-            splitViewState.rebindCurrentWorkspace(savedWorkspace.id)
+            if (splitViewState.workspaceSelectionRevision == selectionRevision) {
+                splitViewState.rebindCurrentWorkspace(savedWorkspace.id)
+            }
             onStatusMessage("Space Saved")
         } else {
             menuActionLogger.debug(
@@ -873,6 +878,7 @@ internal fun wireSaveWorkspaceMenuEffect(
     }
 
     fun runSave() {
+        val selectionRevision = splitViewState.workspaceSelectionRevision
         val liveLayout =
             extractCurrentWorkspace(
                 splitViewState,
@@ -891,7 +897,7 @@ internal fun wireSaveWorkspaceMenuEffect(
             name = null,
             onSaved = { savedWorkspace ->
                 try {
-                    reportSaved(savedWorkspace)
+                    reportSaved(savedWorkspace, selectionRevision)
                 } finally {
                     // Always release the latch; rerun only while this window still owns the state.
                     settleQueued(::runSave)

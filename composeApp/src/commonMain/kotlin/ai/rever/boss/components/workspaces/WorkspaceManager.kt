@@ -7,6 +7,7 @@ import ai.rever.boss.utils.logging.LogCategory
 import ai.rever.boss.utils.logging.decodeFailure
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +17,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlin.time.Clock
@@ -30,6 +33,7 @@ class WorkspaceManager(
     private val fileManager: WorkspaceFileManager = WorkspaceFileManager(),
 ) {
     private val logger = BossLogger.forComponent("WorkspaceManager")
+    private var currentRevision = 0L
     private val _currentWorkspace = MutableStateFlow<LayoutWorkspace?>(null)
     val currentWorkspace: StateFlow<LayoutWorkspace?> = _currentWorkspace.asStateFlow()
 
@@ -149,6 +153,27 @@ class WorkspaceManager(
             visibleSessionSpaces(spaces, settings.enableLastSessionSpace)
                 .filterNot { it.id in PredefinedWorkspaces.allIds || isRecoverySnapshot(it) }
         }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    /**
+     * Serializes named Space saves, imports, creates, renames and deletes across disk writes
+     * and registry publication. Session-recovery records have their own coordinator.
+     *
+     * **The bug this closes.** Mutations were fire-and-forget coroutines whose disk I/O ran on
+     * the multi-threaded IO pool: a delete issued alongside a save or rename of the same Space
+     * could remove the file while the save's write was in flight, and each then updated the
+     * registry on its own - ending with a Space the picker still lists whose file is gone, or a
+     * file on disk no registry row points at that comes back as a "deleted" Space after the next
+     * launch. One lock held across both halves makes every interleaving apply the mutations in
+     * issue order and atomically, so the registry and the directory can never disagree.
+     *
+     * One lock for everything, not a per-path lock: the registry is a single list every operation
+     * rewrites, so mutations must be serialized against each other to be atomic at all, and the
+     * rate is a handful of user-paced actions a session. [saveLastSessionBlocking] deliberately
+     * does NOT take it: its callers are on the shutdown path, where suspending on a lock against
+     * a dispatcher that may never run again is a deadlock, and the LastSessionCoordinator already
+     * claims the session write for one window.
+     */
+    internal val mutations = Mutex()
 
     /**
      * The file each Space was LOADED from, by id, for the ones whose path predates
@@ -293,88 +318,85 @@ class WorkspaceManager(
     }
 
     private fun loadAllWorkspaces() {
-        scope.launch {
-            val saved = mutableListOf<LayoutWorkspace>()
-
-            // Load saved workspaces from disk
-            try {
-                val savedWorkspaces =
-                    withContext(Dispatchers.IO) {
-                        fileManager.listWorkspaces()
+        // Acquire before the first suspension, so all named mutations queue behind the seed.
+        // In particular, saves must learn legacy file paths before choosing their destination.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            mutations.withLock {
+                val (saved, scannedFileNames) = withContext(Dispatchers.IO) { readStoredWorkspaces() }
+                loadedFileNames.putAll(scannedFileNames)
+                _workspaces.value =
+                    mergeSavedWorkspaces(PredefinedWorkspaces.allWorkspaces, saved).let { spaces ->
+                        if (spaces.any { it.id == DefaultSpace.ID }) {
+                            spaces
+                        } else {
+                            listOf(DefaultSpace.planetBerul) + spaces
+                        }
                     }
-                savedWorkspaces.forEach { fileInfo ->
-                    // The reserved record files live in this directory and are not Spaces - the
-                    // session-set store and the Space-theme store. The scan is "every *.json",
-                    // so without this each is deserialized as a Space on every launch, fails,
-                    // and logs a warning for ever. The list lives in WorkspaceFileManagerCommon,
-                    // shared with the write-side guard, which extends it with the session-record
-                    // spellings it must refuse too, so the two cannot drift apart (#926).
-                    if (WorkspaceFileManagerCommon.isReservedDocumentFileName(fileInfo.fileName)) return@forEach
-                    val workspace =
-                        withContext(Dispatchers.IO) {
-                            fileManager.loadWorkspace(fileInfo.fileName)
-                        }
-                    workspace?.let {
-                        // Ensure workspace has an ID
-                        val withId = it.withStableId()
-                        if (fileInfo.fileName == ".json") {
-                            // A legacy id-less build wrote the literal file ".json" - and that
-                            // file IS a real Space (the last id-less import, the one that
-                            // survived the overwrite). Adopt it: save the Space under its own
-                            // <id>.json and remove the nameless file so it is not re-adopted
-                            // every launch. Never write it back AS ".json".
-                            val adoptedName = WorkspaceFileManagerCommon.fileNameForId(withId.id)
-                            if (fileManager.saveWorkspace(withId, adoptedName) != null) {
-                                runCatching { fileManager.deleteWorkspace(".json") }
-                            } else {
-                                logger.warn(
-                                    LogCategory.WORKSPACE,
-                                    "Could not adopt a legacy nameless workspace file - it will be retried next launch",
-                                )
-                            }
-                            saved.add(withId)
-                            loadedFileNames[withId.id] = adoptedName
-                            return@forEach
-                        }
-                        if (withId !== it) {
-                            // A file carrying no id minted a fresh one on EVERY launch, so the
-                            // Space's identity - session-set membership, preserved-state keys -
-                            // never matched across a relaunch. Write the minted id back into the
-                            // file it came from, once, and the next load reads a stable id. The
-                            // serializer re-emits the model, so a hand-maintained file loses its
-                            // formatting and unknown keys: BOSS takes ownership of the file on
-                            // first launch. If the write fails the next launch would mint yet
-                            // another id - the original bug, silently - so say so.
-                            if (fileManager.saveWorkspace(withId, fileInfo.fileName) == null) {
-                                logger.warn(
-                                    LogCategory.WORKSPACE,
-                                    "Could not persist a minted workspace id - it will be re-minted next launch",
-                                    mapOf("fileName" to fileInfo.fileName),
-                                )
-                            }
-                        }
-                        saved.add(withId)
-                        // Remember the file it came from, so a legacy path keeps being this
-                        // Space's file. A file already named `<id>.json` records the same answer
-                        // `fileNameFor` would derive, so the entry is harmless either way.
-                        loadedFileNames[withId.id] = fileInfo.fileName
-                    }
-                }
-            } catch (e: Exception) {
-                // Log error but continue with predefined workspaces
-                logger.warn(LogCategory.WORKSPACE, "Error loading workspaces", error = e)
             }
-
-            // Merged by ID, never by name. A saved file called "Codex" used to be DROPPED here in
-            // favour of the shipped layout of that name, and so did a save made while the current
-            // Space was a built-in - which is the Save button not working. See
-            // `mergeSavedWorkspaces`, which also says what becomes of a legacy file whose id IS a
-            // built-in's.
-            _workspaces.value =
-                mergeSavedWorkspaces(PredefinedWorkspaces.allWorkspaces, saved).let { spaces ->
-                    if (spaces.any { it.id == DefaultSpace.ID }) spaces else listOf(DefaultSpace.planetBerul) + spaces
-                }
         }
+    }
+
+    /** Disk-only startup seed. The caller holds [mutations] through registry publication. */
+    private suspend fun readStoredWorkspaces(): Pair<List<LayoutWorkspace>, Map<String, String>> {
+        val saved = mutableListOf<LayoutWorkspace>()
+        val scannedFileNames = mutableMapOf<String, String>()
+        try {
+            fileManager.listWorkspaces().forEach { fileInfo ->
+                val (workspace, fileName) = readStoredWorkspace(fileInfo.fileName) ?: return@forEach
+                saved.add(workspace)
+                scannedFileNames[workspace.id] = fileName
+            }
+        } catch (e: Exception) {
+            // Log error but continue with predefined workspaces.
+            logger.warn(LogCategory.WORKSPACE, "Error loading workspaces", error = e)
+        }
+        return saved to scannedFileNames
+    }
+
+    private suspend fun readStoredWorkspace(fileName: String): Pair<LayoutWorkspace, String>? {
+        // The directory also holds session-set and theme documents. They are not Spaces;
+        // share the reserved-file rule with the write-side guard so the two cannot drift.
+        val stored =
+            if (WorkspaceFileManagerCommon.isReservedDocumentFileName(fileName)) {
+                null
+            } else {
+                fileManager.loadWorkspace(fileName)
+            }
+        val workspace = stored ?: return null
+        val withId = workspace.withStableId()
+        val storedFileName =
+            if (fileName == ".json") {
+                adoptNamelessWorkspace(withId)
+            } else {
+                // Persist a minted identity in its original file, once. Otherwise every launch
+                // invents a different id and orphans the Space's session-set membership.
+                // Serialization makes BOSS the owner of this legacy file: formatting and unknown
+                // keys are not retained. A failure must be visible because the next launch retries.
+                if (withId !== workspace && fileManager.saveWorkspace(withId, fileName) == null) {
+                    logger.warn(
+                        LogCategory.WORKSPACE,
+                        "Could not persist a minted workspace id - it will be re-minted next launch",
+                        mapOf("fileName" to fileName),
+                    )
+                }
+                // Keep the original path for later saves, including legacy name-based files.
+                fileName
+            }
+        return withId to storedFileName
+    }
+
+    /** Adopt the real Space a legacy id-less import left in the literal file ".json". */
+    private suspend fun adoptNamelessWorkspace(workspace: LayoutWorkspace): String {
+        val adoptedName = WorkspaceFileManagerCommon.fileNameForId(workspace.id)
+        if (fileManager.saveWorkspace(workspace, adoptedName) != null) {
+            runCatching { fileManager.deleteWorkspace(".json") }
+        } else {
+            logger.warn(
+                LogCategory.WORKSPACE,
+                "Could not adopt a legacy nameless workspace file - it will be retried next launch",
+            )
+        }
+        return adoptedName
     }
 
     /**
@@ -391,6 +413,7 @@ class WorkspaceManager(
      * same thing [currentWorkspace] itself has always done.
      */
     fun loadWorkspace(workspace: LayoutWorkspace) {
+        currentRevision++
         _currentWorkspace.value = workspace
         applySpaceTheme(workspace.id)
         if (workspace.id !in PredefinedWorkspaces.allIds && !isRecoverySnapshot(workspace)) {
@@ -403,23 +426,24 @@ class WorkspaceManager(
     }
 
     /** Persist a new empty Space before offering it for switching. */
-    suspend fun createSpace(name: String): LayoutWorkspace? {
-        val space =
-            DefaultSpace.planetBerul.copy(
-                id = LayoutWorkspace.generateId(),
-                name = uniqueWorkspaceName(name.trim().ifBlank { "New Space" }, savedSpaceNames(_workspaces.value)),
-                timestamp = Clock.System.now().toEpochMilliseconds(),
-                layout =
-                    ai.rever.boss.plugin.workspace.SplitConfig.SinglePanel(
-                        PanelConfig(id = "panel-${LayoutWorkspace.generateId()}", tabs = emptyList()),
-                    ),
-            )
-        val fileName = fileNameFor(space)
-        withContext(Dispatchers.IO) { fileManager.saveWorkspace(space, fileName) } ?: return null
-        loadedFileNames[space.id] = fileName
-        _workspaces.value = _workspaces.value + space
-        return space
-    }
+    suspend fun createSpace(name: String): LayoutWorkspace? =
+        mutations.withLock {
+            val space =
+                DefaultSpace.planetBerul.copy(
+                    id = LayoutWorkspace.generateId(),
+                    name = uniqueWorkspaceName(name.trim().ifBlank { "New Space" }, savedSpaceNames(_workspaces.value)),
+                    timestamp = Clock.System.now().toEpochMilliseconds(),
+                    layout =
+                        ai.rever.boss.plugin.workspace.SplitConfig.SinglePanel(
+                            PanelConfig(id = "panel-${LayoutWorkspace.generateId()}", tabs = emptyList()),
+                        ),
+                )
+            val fileName = fileNameFor(space)
+            withContext(Dispatchers.IO) { fileManager.saveWorkspace(space, fileName) } ?: return@withLock null
+            loadedFileNames[space.id] = fileName
+            _workspaces.value = _workspaces.value + space
+            space
+        }
 
     /**
      * Save current workspace to disk
@@ -432,6 +456,7 @@ class WorkspaceManager(
         onFailed: (String) -> Unit = {},
     ): LayoutWorkspace? {
         val current = _currentWorkspace.value ?: return null
+        val expectedRevision = currentRevision
         val now = Clock.System.now().toEpochMilliseconds()
         val savedWorkspace =
             if (isSpaceSlot(current.id)) {
@@ -464,42 +489,35 @@ class WorkspaceManager(
                 )
             }
 
-        scope.launch {
-            // Save to disk (on IO thread)
-            val fileName = fileNameFor(savedWorkspace)
-            val filePath =
-                withContext(Dispatchers.IO) {
-                    fileManager.saveWorkspace(savedWorkspace, fileName)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val saved =
+                mutations.withLock {
+                    val fileName = fileNameFor(savedWorkspace)
+                    val filePath =
+                        withContext(Dispatchers.IO) {
+                            fileManager.saveWorkspace(savedWorkspace, fileName)
+                        }
+                    if (filePath == null) return@withLock false
+                    loadedFileNames[savedWorkspace.id] = fileName
+                    val workspaces = _workspaces.value.toMutableList()
+                    val existingIndex = workspaces.indexOfFirst { it.id == savedWorkspace.id }
+                    if (existingIndex >= 0) {
+                        workspaces[existingIndex] = savedWorkspace
+                    } else {
+                        workspaces.add(savedWorkspace)
+                    }
+                    _workspaces.value = workspaces
+                    // Saving must not switch Spaces or replace edits made while the write was pending.
+                    if (currentRevision == expectedRevision && _currentWorkspace.value?.id == current.id) {
+                        _currentWorkspace.value = savedWorkspace
+                    }
+                    true
                 }
-            if (filePath != null) {
-                loadedFileNames[savedWorkspace.id] = fileName
-                // Update workspaces list (on Main thread), keyed by ID for the reason
-                // `mergeSavedWorkspaces` is: by NAME, saving a Space of the user's that happens to
-                // be called "Codex" replaced the SHIPPED Codex in this list, so the Templates
-                // section lost a tile for the rest of the session. By name a RENAME also appended a
-                // second entry rather than updating the one it renamed, since the new name matched
-                // nothing.
-                val workspaces = _workspaces.value.toMutableList()
-                val existingIndex = workspaces.indexOfFirst { it.id == savedWorkspace.id }
-
-                if (existingIndex >= 0) {
-                    workspaces[existingIndex] = savedWorkspace
-                } else {
-                    workspaces.add(savedWorkspace)
-                }
-
-                _workspaces.value = workspaces
-                _currentWorkspace.value = savedWorkspace
+            // Callbacks can schedule another mutation; do not invoke them under the lock.
+            if (saved) {
                 onSaved(savedWorkspace)
             } else {
-                // `fileManager` already logged the write error; the caller must still hear the
-                // save FAILED, because the unsaved mark is derived from the list above - without
-                // a message the user gets a Space button that stays lit and no explanation.
-                logger.warn(
-                    LogCategory.WORKSPACE,
-                    "Space save did not land on disk; reporting the failure to the caller",
-                    mapOf("workspace" to savedWorkspace.name, "id" to savedWorkspace.id),
-                )
+                logger.warn(LogCategory.WORKSPACE, "Space save did not land on disk")
                 onFailed(savedWorkspace.name)
             }
         }
@@ -638,6 +656,7 @@ class WorkspaceManager(
      * Reset to default workspace
      */
     fun resetToDefault() {
+        currentRevision++
         _currentWorkspace.value = null
     }
 
@@ -684,20 +703,29 @@ class WorkspaceManager(
                 )
                 null
             } else {
-                // Save the imported workspace to disk
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        fileManager.saveWorkspace(workspace, fileName)
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    mutations.withLock {
+                        // Startup may have discovered a legacy destination after the preflight.
+                        // Resolve and validate again under the lock before touching the file.
+                        val destination = fileNameFor(workspace)
+                        if (reservedWorkspaceStoreFileName(destination) != null) {
+                            logger.warn(LogCategory.WORKSPACE, "Imported workspace targets a reserved store file")
+                            return@withLock
+                        }
+                        val path =
+                            withContext(Dispatchers.IO) {
+                                fileManager.saveWorkspace(workspace, destination)
+                            }
+                        if (path == null) {
+                            logger.warn(LogCategory.WORKSPACE, "Imported workspace could not be written to disk")
+                            return@withLock
+                        }
+                        loadedFileNames[workspace.id] = destination
+                        val workspaces = _workspaces.value.toMutableList()
+                        val existingIndex = workspaces.indexOfFirst { it.id == workspace.id }
+                        if (existingIndex >= 0) workspaces[existingIndex] = workspace else workspaces.add(workspace)
+                        _workspaces.value = workspaces
                     }
-                    loadedFileNames[workspace.id] = fileName
-
-                    // Update workspaces list (on Main thread), by ID. By NAME an import whose name
-                    // matched anything already listed wrote the file and then declined to add the row,
-                    // so the user pressed Open from File and saw nothing happen at all.
-                    val workspaces = _workspaces.value.toMutableList()
-                    val existingIndex = workspaces.indexOfFirst { it.id == workspace.id }
-                    if (existingIndex >= 0) workspaces[existingIndex] = workspace else workspaces.add(workspace)
-                    _workspaces.value = workspaces
                 }
 
                 workspace
@@ -720,18 +748,30 @@ class WorkspaceManager(
      * file manager, the same door `close_workspace` deletes through, and in tests that is a
      * directory the manager's own file manager does not see - but still want the Space visible
      * in the picker for this session. [importWorkspace] would double-write the file.
+     * Publication queues behind startup and pending mutations; callers requiring immediate
+     * visibility after completion use [registerWorkspaceAwait].
      */
     fun registerWorkspace(workspace: LayoutWorkspace): LayoutWorkspace {
-        // Same door as import: an id registered blank would key this list under "" and later
-        // save as ".json". Mint before the workspace enters the list - and hand the registered
-        // Space back, since a minted id exists only inside this list until the caller persists
-        // it through its own file manager.
         val registered = workspace.withStableId()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            mutations.withLock { publishRegistration(registered) }
+        }
+        return registered
+    }
+
+    /** A successful MCP create must be immediately visible to a following list call. */
+    internal suspend fun registerWorkspaceAwait(workspace: LayoutWorkspace): LayoutWorkspace =
+        withContext(Dispatchers.Main) {
+            val registered = workspace.withStableId()
+            mutations.withLock { publishRegistration(registered) }
+            registered
+        }
+
+    private fun publishRegistration(registered: LayoutWorkspace) {
         val workspaces = _workspaces.value.toMutableList()
         val existingIndex = workspaces.indexOfFirst { it.id == registered.id }
         if (existingIndex >= 0) workspaces[existingIndex] = registered else workspaces.add(registered)
         _workspaces.value = workspaces
-        return registered
     }
 
     /**
@@ -758,27 +798,32 @@ class WorkspaceManager(
 
     /** Delete the Space with [workspaceId]. Refuses a shipped layout, which has no file to delete. */
     fun deleteWorkspaceById(workspaceId: String) {
-        scope.launch {
-            val workspace = _workspaces.value.find { it.id == workspaceId } ?: return@launch
-            // By ID, not by name: a Space merely CALLED "Codex" is the user's and is deletable,
-            // where the shipped Codex is not. By name the veto refused both.
-            if (!isUserOwnedSpace(workspaceId)) return@launch
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            mutations.withLock {
+                // Re-resolved UNDER the lock: a save or rename admitted ahead of this delete has
+                // changed the registry since this was issued, and the delete must act on the Space
+                // as it is now - or on nothing, if another delete already removed it.
+                val workspace = _workspaces.value.find { it.id == workspaceId } ?: return@withLock
+                // By ID, not by name: a Space merely CALLED "Codex" is the user's and is deletable,
+                // where the shipped Codex is not. By name the veto refused both.
+                if (!isUserOwnedSpace(workspaceId)) return@withLock
 
-            val deleted =
-                withContext(Dispatchers.IO) {
-                    fileManager.deleteWorkspace(fileNameFor(workspace))
-                }
-            if (deleted) {
-                // Update state on Main thread
-                _workspaces.value = _workspaces.value.filter { it.id != workspaceId }
-                loadedFileNames.remove(workspaceId)
+                val deleted =
+                    withContext(Dispatchers.IO) {
+                        fileManager.deleteWorkspace(fileNameFor(workspace))
+                    }
+                if (deleted) {
+                    // Update state on Main thread
+                    _workspaces.value = _workspaces.value.filter { it.id != workspaceId }
+                    loadedFileNames.remove(workspaceId)
 
-                // Notify that workspace was deleted (this will cleanup tabs)
-                onWorkspaceDeleted?.invoke(workspaceId)
+                    // Notify that workspace was deleted (this will cleanup tabs)
+                    onWorkspaceDeleted?.invoke(workspaceId)
 
-                // If current workspace was deleted, reset
-                if (_currentWorkspace.value?.id == workspaceId) {
-                    resetToDefault()
+                    // If current workspace was deleted, reset
+                    if (_currentWorkspace.value?.id == workspaceId) {
+                        resetToDefault()
+                    }
                 }
             }
         }
@@ -807,43 +852,53 @@ class WorkspaceManager(
         workspaceId: String,
         newName: String,
     ) {
-        val existing = _workspaces.value.find { it.id == workspaceId }
-        val taken = _workspaces.value.any { it.id != workspaceId && it.name == newName }
-        if (taken) {
-            logger.debug(LogCategory.WORKSPACE, "Workspace with name already exists", mapOf("name" to newName))
-        }
-        // Nothing to do for an unknown Space, a name another Space holds, an empty name, or the
-        // name it already has.
-        val nameIsNew = newName.isNotEmpty() && newName != existing?.name
-        if (existing == null || taken || !nameIsNew) return
-
-        scope.launch {
-            // By ID: a Space merely CALLED "Codex" is renameable where the shipped Codex is not.
-            if (!isUserOwnedSpace(workspaceId)) return@launch
-
-            val renamedWorkspace =
-                existing.copy(
-                    name = newName,
-                    timestamp = Clock.System.now().toEpochMilliseconds(),
-                )
-
-            val fileName = fileNameFor(renamedWorkspace)
-            val success =
-                withContext(Dispatchers.IO) {
-                    fileManager.saveWorkspace(renamedWorkspace, fileName) != null
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            mutations.withLock {
+                // Resolved UNDER the lock, not at issue time: two renames onto one name used to
+                // both inspect a registry in which neither had landed, both pass the taken check,
+                // and both commit - two Spaces wearing one name. Serialized, the second admission
+                // sees the first rename's row and refuses.
+                val existing = _workspaces.value.find { it.id == workspaceId } ?: return@withLock
+                // By ID: a Space merely CALLED "Codex" is renameable where the shipped Codex is not.
+                if (!isUserOwnedSpace(workspaceId)) return@withLock
+                val taken = _workspaces.value.any { it.id != workspaceId && it.name == newName }
+                if (taken) {
+                    logger.debug(
+                        LogCategory.WORKSPACE,
+                        "Workspace with name already exists",
+                        mapOf("name" to newName),
+                    )
                 }
+                // Nothing to do for a name another Space holds, an empty name, or the name it
+                // already has.
+                val nameIsNew = newName.isNotEmpty() && newName != existing.name
+                if (taken || !nameIsNew) return@withLock
 
-            if (success) {
-                loadedFileNames[workspaceId] = fileName
-                // Update state on Main thread
-                _workspaces.value =
-                    _workspaces.value.map {
-                        if (it.id == workspaceId) renamedWorkspace else it
+                val renamedWorkspace =
+                    existing.copy(
+                        name = newName,
+                        timestamp = Clock.System.now().toEpochMilliseconds(),
+                    )
+
+                val fileName = fileNameFor(renamedWorkspace)
+                val success =
+                    withContext(Dispatchers.IO) {
+                        fileManager.saveWorkspace(renamedWorkspace, fileName) != null
                     }
 
-                // If current workspace was renamed, update it
-                if (_currentWorkspace.value?.id == workspaceId) {
-                    _currentWorkspace.value = renamedWorkspace
+                if (success) {
+                    loadedFileNames[workspaceId] = fileName
+                    // Update state on Main thread
+                    _workspaces.value =
+                        _workspaces.value.map {
+                            if (it.id == workspaceId) renamedWorkspace else it
+                        }
+
+                    // If current workspace was renamed, update it
+                    if (_currentWorkspace.value?.id == workspaceId) {
+                        currentRevision++
+                        _currentWorkspace.value = _currentWorkspace.value?.copy(name = newName)
+                    }
                 }
             }
         }
@@ -853,6 +908,7 @@ class WorkspaceManager(
      * Update current workspace with new layout
      */
     fun updateCurrentWorkspace(newWorkspace: LayoutWorkspace) {
+        currentRevision++
         _currentWorkspace.value = newWorkspace
     }
 

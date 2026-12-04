@@ -41,12 +41,14 @@ internal enum class NamedSaveRebindOutcome {
     REBOUND,
     NEVER_REGISTERED,
     DEREGISTERED,
+    SELECTION_CHANGED,
 }
 
 /** The window owner captured when a named save is pressed, not when its button is composed. */
 internal class NamedSaveOwner private constructor(
     private val windowId: String?,
     private val state: SplitViewState?,
+    private val selectionRevision: Long? = state?.workspaceSelectionRevision,
 ) {
     fun rebind(workspaceId: String): NamedSaveRebindOutcome =
         when {
@@ -56,6 +58,10 @@ internal class NamedSaveOwner private constructor(
 
             SplitViewStateRegistry.getState(windowId) !== state -> {
                 NamedSaveRebindOutcome.DEREGISTERED
+            }
+
+            state.workspaceSelectionRevision != selectionRevision -> {
+                NamedSaveRebindOutcome.SELECTION_CHANGED
             }
 
             else -> {
@@ -397,7 +403,7 @@ fun WorkspaceButton(
                             onSaved = { savedWorkspace ->
                                 try {
                                     when (saveOwner.rebind(savedWorkspace.id)) {
-                                        NamedSaveRebindOutcome.REBOUND -> {
+                                        NamedSaveRebindOutcome.REBOUND, NamedSaveRebindOutcome.SELECTION_CHANGED -> {
                                             StatusMessageManager.showMessage("Space Saved")
                                         }
 
