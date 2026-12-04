@@ -1,7 +1,7 @@
 -- pgTAP tests for asleep Optimist pods in Max-to-Max A2A (20261204120000).
 -- Run with: supabase test db
 BEGIN;
-SELECT plan(23);
+SELECT plan(25);
 INSERT INTO auth.users (id, email) VALUES
  ('a51e0000-0000-0000-0000-00000000000a', 'sleep-alice@example.test'),
  ('a51e0000-0000-0000-0000-00000000000b', 'sleep-bob@example.test'),
@@ -13,10 +13,10 @@ SELECT ok(NOT has_table_privilege('authenticated', 'public.fluck_web_asleep', 'S
       AND NOT has_table_privilege('authenticated', 'public.fluck_web_asleep', 'INSERT')
       AND NOT has_table_privilege('anon', 'public.fluck_web_asleep', 'SELECT'), 'nobody reads or writes fluck_web_asleep directly');
 SELECT ok((SELECT relrowsecurity FROM pg_class WHERE oid = 'public.fluck_web_asleep'::regclass), 'fluck_web_asleep enables RLS');
-SELECT ok(NOT has_function_privilege('anon', 'public.fluck_web_mark_asleep(text[],text[],boolean)', 'EXECUTE')
+SELECT ok(NOT has_function_privilege('anon', 'public.fluck_web_mark_asleep(text[],text[],boolean,text)', 'EXECUTE')
       AND NOT has_function_privilege('authenticated', 'public.fluck_web_instance_asleep(text,timestamptz)', 'EXECUTE'), 'anon cannot mark; nobody calls the helper directly');
 SELECT ok((SELECT bool_and(prosecdef AND 'search_path=""' = ANY(proconfig)) FROM pg_proc WHERE oid IN (
-        'public.fluck_web_mark_asleep(text[],text[],boolean)'::regprocedure, 'public.fluck_peer_list(text)'::regprocedure,
+        'public.fluck_web_mark_asleep(text[],text[],boolean,text)'::regprocedure, 'public.fluck_peer_list(text)'::regprocedure,
         'public.fluck_a2a_mint_ticket(text,uuid,text)'::regprocedure, 'public.fluck_web_instance_asleep(text,timestamptz)'::regprocedure)),
     'security definer with an empty search_path');
 SELECT is(public.fluck_web_pod_of('3f1c2b9a-1111-4222-8333-444455556666-max'), '3f1c2b9a-1111-4222-8333-444455556666', 'a pod Max instance maps to its pod');
@@ -36,8 +36,11 @@ SELECT public.fluck_peer_respond((SELECT id FROM public.fluck_peer_pending()), t
 
 -- All of alice's instances fall silent (the pod was scaled to 0, the Mac is off).
 RESET ROLE;
+-- (The sweep is off for the backdate itself: it must not remove rows before the pod is reported asleep.)
 ALTER TABLE public.fluck_web_instances DISABLE TRIGGER fluck_web_instances_touch_on_write;
+ALTER TABLE public.fluck_web_instances DISABLE TRIGGER trigger_cleanup_stale_fluck_web_instances_on_write;
 UPDATE public.fluck_web_instances SET last_seen_at = now() - interval '20 minutes' WHERE user_id = 'a51e0000-0000-0000-0000-00000000000a';
+ALTER TABLE public.fluck_web_instances ENABLE TRIGGER trigger_cleanup_stale_fluck_web_instances_on_write;
 ALTER TABLE public.fluck_web_instances ENABLE TRIGGER fluck_web_instances_touch_on_write;
 
 SET LOCAL ROLE authenticated;
@@ -92,8 +95,12 @@ SELECT is((SELECT asleep FROM public.fluck_peer_list() WHERE instance_id = '3f1c
 SELECT set_config('request.jwt.claim.sub', 'a51e0000-0000-0000-0000-00000000000d', true);
 SELECT public.fluck_web_mark_asleep(ARRAY['3f1c2b9a-1111-4222-8333-444455556666', '7a7a7a7a-1111-4222-8333-444455556666']);
 SELECT is(public.fluck_web_mark_asleep(ARRAY['7a7a7a7a-1111-4222-8333-444455556666'], '{}', true), 1, 'a resync removes pods no longer asleep');
+-- Another deployment on the same boss-main: its resync never touches this one's rows.
+SELECT public.fluck_web_mark_asleep(ARRAY['8b8b8b8b-1111-4222-8333-444455556666'], '{}', false, 'staging');
+SELECT is(public.fluck_web_mark_asleep('{}', '{}', true, 'staging'), 1, 'a staging resync removes only staging rows');
+SELECT throws_ok($q$ SELECT public.fluck_web_mark_asleep('{}', '{}', true, 'Bad Name') $q$, 'P0001', 'invalid_deployment', 'a malformed deployment is refused');
 RESET ROLE;
-SELECT is((SELECT array_agg(pod_id) FROM public.fluck_web_asleep WHERE pod_id IN ('3f1c2b9a-1111-4222-8333-444455556666', '7a7a7a7a-1111-4222-8333-444455556666')),
+SELECT is((SELECT array_agg(pod_id) FROM public.fluck_web_asleep WHERE pod_id IN ('3f1c2b9a-1111-4222-8333-444455556666', '7a7a7a7a-1111-4222-8333-444455556666', '8b8b8b8b-1111-4222-8333-444455556666')),
     ARRAY['7a7a7a7a-1111-4222-8333-444455556666'], 'only the resynced set remains');
 
 SELECT * FROM finish();

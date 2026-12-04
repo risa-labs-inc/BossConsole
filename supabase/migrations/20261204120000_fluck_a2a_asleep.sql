@@ -15,6 +15,8 @@
 
 CREATE TABLE IF NOT EXISTS public.fluck_web_asleep (
     pod_id       text PRIMARY KEY CHECK (pod_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
+    -- The provisioner deployment that reported it (OPTIMIST_DEPLOYMENT): a resync replaces only its own rows.
+    deployment   text NOT NULL DEFAULT 'optimist' CHECK (deployment ~ '^[a-z][a-z0-9-]{0,62}$'),
     asleep_since timestamptz NOT NULL DEFAULT now()
 );
 COMMENT ON TABLE public.fluck_web_asleep IS
@@ -38,8 +40,9 @@ $$;
 REVOKE ALL ON FUNCTION public.fluck_web_instance_asleep(text, timestamptz) FROM PUBLIC, anon, authenticated;
 
 -- The provisioner's report. p_asleep: pods now asleep; p_awake: pods waking (removed). p_replace: p_asleep is the
--- whole set (a periodic resync; every other row is removed). At most 10,000 ids per list. Returns rows changed.
-CREATE OR REPLACE FUNCTION public.fluck_web_mark_asleep(p_asleep text[], p_awake text[] DEFAULT '{}', p_replace boolean DEFAULT false)
+-- deployment's whole set (a periodic resync; its other rows are removed, another deployment's never). At most 10,000
+-- ids per list. Returns rows changed.
+CREATE OR REPLACE FUNCTION public.fluck_web_mark_asleep(p_asleep text[], p_awake text[] DEFAULT '{}', p_replace boolean DEFAULT false, p_deployment text DEFAULT 'optimist')
 RETURNS int LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
     n int := 0;
@@ -55,23 +58,26 @@ BEGIN
                   WHERE x IS NULL OR x !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') THEN
         RAISE EXCEPTION 'invalid_pods' USING ERRCODE = 'P0001';
     END IF;
+    IF p_deployment IS NULL OR p_deployment !~ '^[a-z][a-z0-9-]{0,62}$' THEN
+        RAISE EXCEPTION 'invalid_deployment' USING ERRCODE = 'P0001';
+    END IF;
     IF p_replace THEN
-        DELETE FROM public.fluck_web_asleep a WHERE NOT (a.pod_id = ANY (p_asleep));
+        DELETE FROM public.fluck_web_asleep a WHERE a.deployment = p_deployment AND NOT (a.pod_id = ANY (p_asleep));
     ELSE
         DELETE FROM public.fluck_web_asleep a WHERE a.pod_id = ANY (p_awake);
     END IF;
     GET DIAGNOSTICS m = ROW_COUNT;
     n := n + m;
-    INSERT INTO public.fluck_web_asleep (pod_id)
-        SELECT DISTINCT x FROM pg_catalog.unnest(p_asleep) x
+    INSERT INTO public.fluck_web_asleep (pod_id, deployment)
+        SELECT DISTINCT x, p_deployment FROM pg_catalog.unnest(p_asleep) x
         WHERE NOT (x = ANY (p_awake))
         ON CONFLICT (pod_id) DO NOTHING;
     GET DIAGNOSTICS m = ROW_COUNT;
     RETURN n + m;
 END;
 $$;
-REVOKE ALL ON FUNCTION public.fluck_web_mark_asleep(text[], text[], boolean) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.fluck_web_mark_asleep(text[], text[], boolean) TO authenticated;
+REVOKE ALL ON FUNCTION public.fluck_web_mark_asleep(text[], text[], boolean, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.fluck_web_mark_asleep(text[], text[], boolean, text) TO authenticated;
 
 -- The sweep (on ~10% of writes) keeps an asleep pod's rows.
 CREATE OR REPLACE FUNCTION public.trigger_cleanup_stale_fluck_web_instances() RETURNS trigger
