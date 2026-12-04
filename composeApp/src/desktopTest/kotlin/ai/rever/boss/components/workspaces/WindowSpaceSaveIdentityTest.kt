@@ -499,4 +499,69 @@ class WindowSpaceSaveIdentityTest {
             Dispatchers.resetMain()
         }
     }
+
+    @Test
+    fun `named save cannot rebind after switching away and back`() {
+        val windowId = "named-save-selection-changed"
+        val state = SplitViewState(TabRegistry(), windowId)
+        SplitViewStateRegistry.register(windowId, state)
+        try {
+            state.rebindCurrentWorkspace(LAST_SESSION_ID)
+            val owner = NamedSaveOwner.capture(windowId)
+            state.rebindCurrentWorkspace("another-space")
+            state.rebindCurrentWorkspace(LAST_SESSION_ID)
+            assertEquals(NamedSaveRebindOutcome.SELECTION_CHANGED, owner.rebind("saved-copy"))
+            assertEquals(LAST_SESSION_ID, state.currentWorkspaceId)
+        } finally {
+            SplitViewStateRegistry.unregister(windowId)
+            state.dispose()
+        }
+    }
+
+    @Test
+    fun `menu save completion cannot rebind a later selection`(
+        @TempDir directory: File,
+    ) = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val windowId = "menu-save-selection-changed"
+        val state = SplitViewState(TabRegistry(), windowId)
+        SplitViewStateRegistry.register(windowId, state)
+        try {
+            val manager = managerIn(directory.absolutePath)
+            awaitLoadSettled(manager)
+            val messages = mutableListOf<String>()
+            val events = MutableSharedFlow<String>(extraBufferCapacity = 10)
+            wireSaveWorkspaceMenuEffect(
+                scope = backgroundScope,
+                windowId = windowId,
+                splitViewState = state,
+                windowProjectState = WindowProjectState(windowId),
+                workspaceManager = manager,
+                saveEvents = events,
+                onStatusMessage = { messages.add(it) },
+            )
+            runCurrent()
+            for (returnToOriginal in listOf(false, true)) {
+                state.rebindCurrentWorkspace(LAST_SESSION_ID)
+                manager.updateCurrentWorkspace(space(LAST_SESSION_ID))
+                val previousCount = messages.size
+                manager.mutations.lock()
+                try {
+                    assertTrue(events.tryEmit(windowId))
+                    runCurrent()
+                    state.rebindCurrentWorkspace("another-space")
+                    if (returnToOriginal) state.rebindCurrentWorkspace(LAST_SESSION_ID)
+                } finally {
+                    manager.mutations.unlock()
+                }
+                awaitMain { messages.size > previousCount }
+                val expectedId = if (returnToOriginal) LAST_SESSION_ID else "another-space"
+                assertEquals(expectedId, state.currentWorkspaceId)
+            }
+        } finally {
+            SplitViewStateRegistry.unregister(windowId)
+            state.dispose()
+            Dispatchers.resetMain()
+        }
+    }
 }

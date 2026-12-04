@@ -423,7 +423,15 @@ class SplitViewState(
     // that is read from composition. A plain map would leave the workspace menu marking whatever
     // was true when it last happened to recompose.
     private val preservedWorkspaceStates = mutableStateMapOf<String, PreservedWorkspaceState>()
-    private var _currentWorkspaceId by mutableStateOf<String?>(null)
+    private var selectedWorkspaceId by mutableStateOf<String?>(null)
+    internal var workspaceSelectionRevision: Long = 0L
+        private set
+    private var _currentWorkspaceId: String?
+        get() = selectedWorkspaceId
+        set(value) {
+            if (value != selectedWorkspaceId) workspaceSelectionRevision++
+            selectedWorkspaceId = value
+        }
     val currentWorkspaceId: String? get() = _currentWorkspaceId
 
     /**

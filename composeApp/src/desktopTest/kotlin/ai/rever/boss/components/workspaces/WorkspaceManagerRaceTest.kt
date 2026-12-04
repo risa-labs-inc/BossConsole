@@ -3,18 +3,25 @@ package ai.rever.boss.components.workspaces
 import ai.rever.boss.plugin.workspace.PanelConfig
 import ai.rever.boss.plugin.workspace.SplitConfig
 import ai.rever.boss.plugin.workspace.TabConfig
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -55,14 +62,12 @@ class WorkspaceManagerRaceTest {
 
     /**
      * A manager on a scratch directory. Main is pinned BEFORE construction so the manager's own
-     * scope uses it, and the constructor's initial scan is waited out first: it replaces the
-     * whole list when it lands, so rows added before it would be clobbered by the very launch
-     * the constructor fires.
+     * scope uses it, and the constructor's initial scan is waited out before testing mutations.
      */
     private fun managerOn(directory: File): WorkspaceManager {
         Dispatchers.setMain(UnconfinedTestDispatcher())
-        val manager = WorkspaceManager(directory.absolutePath)
-        runBlocking { manager.workspaces.first { it.isNotEmpty() } }
+        val manager = WorkspaceManager(WorkspaceFileManager(directory.absolutePath))
+        runBlocking { withTimeout(10_000) { manager.workspaces.first { it.isNotEmpty() } } }
         return manager
     }
 
@@ -72,7 +77,7 @@ class WorkspaceManagerRaceTest {
      * registry update.
      */
     private fun settle(manager: WorkspaceManager) {
-        runBlocking { manager.mutations.withLock { } }
+        runBlocking { withTimeout(10_000) { manager.mutations.withLock { } } }
     }
 
     private fun fileFor(
@@ -94,7 +99,7 @@ class WorkspaceManagerRaceTest {
             settle(manager)
 
             val row = manager.workspaces.value.single { it.id == alpha.id }
-            assertTrue(row.name in setOf("first", "second"), "both saves wrote this one Space")
+            assertEquals("second", row.name, "the later issued save must win")
             val record = fileFor(directory, alpha.id)
             assertTrue(record.isFile, "the row must have exactly one file behind it")
             assertEquals(row.name, WorkspaceSerializer.deserialize(record.readText()).name)
@@ -136,7 +141,6 @@ class WorkspaceManagerRaceTest {
             )
             if (row != null) {
                 assertEquals(row.name, WorkspaceSerializer.deserialize(record.readText()).name)
-                assertEquals(row.id, manager.currentWorkspace.value?.id)
             } else {
                 assertNull(manager.currentWorkspace.value?.takeIf { it.id == alpha.id })
             }
@@ -202,73 +206,197 @@ class WorkspaceManagerRaceTest {
         }
     }
 
-    /**
-     * The startup scan is the other racer, and the lock orders it rather than shielding it: the
-     * scan reads disk WITHOUT the lock and only its publish takes it, so a mutation that lands
-     * while the scan is reading - an MCP `registerWorkspace`, whose file the scan never looks at,
-     * or a save - must survive the publish. Before the publish merged, it replaced the list
-     * wholesale and the register's row was lost for good.
-     *
-     * The interleaving is forced, not hoped for: Main is pinned before construction so the
-     * manager's own scan coroutine runs until its first IO hop and suspends there, and each
-     * seeded file costs the scan one further IO round-trip - so the register, which commits
-     * inline on the test thread with no IO at all, lands while the scan is provably still
-     * reading.
-     */
+    /** Drive Main while waiting for real file IO, without depending on directory scan speed. */
+    private fun settle(
+        manager: WorkspaceManager,
+        scheduler: TestCoroutineScheduler,
+    ) {
+        runBlocking {
+            withTimeout(10_000) {
+                val settled = async(start = CoroutineStart.UNDISPATCHED) { manager.mutations.withLock { } }
+                while (!settled.isCompleted) {
+                    scheduler.runCurrent()
+                    delay(1)
+                }
+                settled.await()
+            }
+        }
+    }
+
     @Test
-    fun `a register and a save landing mid-scan survive the publish`() {
+    fun `startup saves wait for legacy filename discovery and cannot resurrect a deleted Space`() {
         val directory = Files.createTempDirectory("workspace-race").toFile()
         try {
-            // Forty-one saved Spaces: one the scan must find, plus enough filler that its read
-            // phase outlasts the mutations issued the instant the constructor returns.
-            val alpha = space("race-mid-scan-alpha", "Alpha")
-            fileFor(directory, alpha.id).writeText(WorkspaceSerializer.serialize(alpha))
-            repeat(40) { index ->
-                val filler = space("race-mid-scan-filler-$index", "Filler $index")
-                fileFor(directory, filler.id).writeText(WorkspaceSerializer.serialize(filler))
-            }
-
-            Dispatchers.setMain(UnconfinedTestDispatcher())
-            val manager = WorkspaceManager(directory.absolutePath)
-            // From here the scan is in flight: it has listed the directory and is reading the
-            // files one IO hop at a time, nowhere near the publish.
-
-            // The MCP create_workspace door - a row whose file the scan never sees.
-            val beta = space("race-mid-scan-beta", "Beta")
-            manager.registerWorkspace(beta)
-            assertTrue(
-                manager.workspaces.value.any { it.id == beta.id },
-                "the register must commit before the scan publishes, or this is not the mid-scan " +
-                    "race the fix is for",
-            )
-
-            // And a save of that same Space, issued while the scan is still reading.
-            manager.loadWorkspace(beta)
+            val alpha = space("race-startup-alpha", "Alpha")
+            val legacyFile = File(directory, "Legacy_Alpha.json")
+            legacyFile.writeText(WorkspaceSerializer.serialize(alpha))
+            val scheduler = TestCoroutineScheduler()
+            Dispatchers.setMain(StandardTestDispatcher(scheduler))
+            val manager = WorkspaceManager(WorkspaceFileManager(directory.absolutePath))
+            // Main cannot publish the scan until we drive its scheduler. Even if IO has already
+            // finished, the constructor has acquired the lock before any mutation can start.
+            assertTrue(manager.mutations.isLocked)
+            assertTrue(manager.workspaces.value.isEmpty())
+            manager.registerWorkspace(alpha)
+            manager.loadWorkspace(alpha)
             manager.saveCurrentWorkspace(name = "Kept")
+            val beta = space("race-startup-beta", "Beta")
+            manager.registerWorkspace(beta)
+            assertTrue(manager.workspaces.value.isEmpty(), "mutations must queue behind the seed")
+            settle(manager, scheduler)
 
-            // Only the publish lists the shipped layouts, so waiting for one is waiting for the
-            // scan's result to land. The save holds the lock across its write, so the publish
-            // runs after it.
-            runBlocking {
-                manager.workspaces.first { list -> list.any { it.id in PredefinedWorkspaces.allIds } }
-            }
-            settle(manager)
+            assertEquals("Kept", manager.savedCopyOf(alpha.id)?.name)
+            assertEquals("Kept", WorkspaceSerializer.deserialize(legacyFile.readText()).name)
+            assertFalse(fileFor(directory, alpha.id).exists(), "startup must not create a duplicate canonical file")
+            assertEquals(beta, manager.savedCopyOf(beta.id), "queued MCP registration must survive publication")
 
-            assertEquals(
-                "Kept",
-                manager.workspaces.value
-                    .single { it.id == beta.id }
-                    .name,
-                "the register and the save made while the scan was reading must survive the " +
-                    "publish, not be overwritten by its wholesale result",
-            )
-            assertTrue(
-                manager.workspaces.value.any { it.id == alpha.id },
-                "what the scan found must still be listed after the merge",
-            )
+            manager.deleteWorkspaceById(alpha.id)
+            settle(manager, scheduler)
+            assertFalse(legacyFile.exists())
+            val reloaded = WorkspaceManager(WorkspaceFileManager(directory.absolutePath))
+            settle(reloaded, scheduler)
+            assertNull(reloaded.savedCopyOf(alpha.id), "no leftover legacy file may resurrect the deleted Space")
         } finally {
             Dispatchers.resetMain()
             directory.deleteRecursively()
         }
     }
+
+    @Test
+    fun `startup import resolves its legacy destination after the seed publishes`() {
+        val directory = Files.createTempDirectory("workspace-race").toFile()
+        try {
+            val alpha = space("race-import-alpha", "Alpha")
+            val legacyFile = File(directory, "Legacy_Alpha.json")
+            legacyFile.writeText(WorkspaceSerializer.serialize(alpha))
+            val scheduler = TestCoroutineScheduler()
+            Dispatchers.setMain(StandardTestDispatcher(scheduler))
+            val manager = WorkspaceManager(WorkspaceFileManager(directory.absolutePath))
+            assertTrue(manager.mutations.isLocked)
+            val updated = alpha.copy(layout = layout("imported task"))
+            assertNotNull(manager.importWorkspace(WorkspaceSerializer.serialize(updated)))
+            settle(manager, scheduler)
+
+            assertEquals(updated.layout, WorkspaceSerializer.deserialize(legacyFile.readText()).layout)
+            assertFalse(fileFor(directory, alpha.id).exists(), "import must not leave an older legacy duplicate")
+            assertEquals(updated.layout, manager.savedCopyOf(alpha.id)?.layout)
+        } finally {
+            Dispatchers.resetMain()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `startup delete then recreate of the same identity survives registry publication`() {
+        val directory = Files.createTempDirectory("workspace-race").toFile()
+        try {
+            val alpha = space("race-recreated-alpha", "Original")
+            val legacyFile = File(directory, "Legacy_Alpha.json")
+            legacyFile.writeText(WorkspaceSerializer.serialize(alpha))
+            val scheduler = TestCoroutineScheduler()
+            Dispatchers.setMain(StandardTestDispatcher(scheduler))
+            val manager = WorkspaceManager(WorkspaceFileManager(directory.absolutePath))
+            assertTrue(manager.mutations.isLocked)
+            manager.deleteWorkspaceById(alpha.id)
+            val recreated = alpha.copy(name = "Recreated", layout = layout("new task"))
+            manager.registerWorkspace(recreated)
+            manager.loadWorkspace(recreated)
+            manager.saveCurrentWorkspace()
+            settle(manager, scheduler)
+
+            assertFalse(legacyFile.exists())
+            val stored = WorkspaceSerializer.deserialize(fileFor(directory, alpha.id).readText())
+            assertEquals("Recreated", stored.name)
+            assertEquals(recreated.layout, stored.layout)
+            assertEquals(stored, manager.savedCopyOf(alpha.id))
+            val reloaded = WorkspaceManager(WorkspaceFileManager(directory.absolutePath))
+            settle(reloaded, scheduler)
+            assertEquals(stored, reloaded.savedCopyOf(alpha.id))
+        } finally {
+            Dispatchers.resetMain()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `pending save cannot switch back from another Space`() {
+        pendingSavePreservesNewerSelection(returnToOriginal = false)
+    }
+
+    @Test
+    fun `pending save cannot replace edits after switching away and back`() {
+        pendingSavePreservesNewerSelection(returnToOriginal = true)
+    }
+
+    private fun pendingSavePreservesNewerSelection(returnToOriginal: Boolean) {
+        val directory = Files.createTempDirectory("workspace-save-selection").toFile()
+        try {
+            val manager = managerOn(directory)
+            val alpha = space("selection-alpha", "Alpha")
+            val beta = space("selection-beta", "Beta")
+            manager.registerWorkspace(alpha)
+            manager.registerWorkspace(beta)
+            manager.loadWorkspace(alpha)
+            runBlocking { manager.mutations.lock() }
+            val expected = if (returnToOriginal) alpha.copy(layout = layout("new unsaved work")) else beta
+            try {
+                manager.saveCurrentWorkspace()
+                manager.loadWorkspace(beta)
+                if (returnToOriginal) manager.loadWorkspace(expected)
+            } finally {
+                manager.mutations.unlock()
+            }
+            settle(manager)
+            assertEquals(expected, manager.currentWorkspace.value)
+            assertEquals(alpha.layout, WorkspaceSerializer.deserialize(fileFor(directory, alpha.id).readText()).layout)
+        } finally {
+            Dispatchers.resetMain()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `rename preserves unsaved live layout`() {
+        val directory = Files.createTempDirectory("workspace-rename-live").toFile()
+        try {
+            val manager = managerOn(directory)
+            val alpha = space("rename-live", "Alpha")
+            manager.registerWorkspace(alpha)
+            manager.loadWorkspace(alpha)
+            manager.saveCurrentWorkspace()
+            settle(manager)
+            val edited = alpha.copy(layout = layout("new unsaved work"))
+            manager.updateCurrentWorkspace(edited)
+            manager.renameWorkspaceById(alpha.id, "Renamed")
+            settle(manager)
+            assertEquals(edited.copy(name = "Renamed"), manager.currentWorkspace.value)
+            assertEquals(alpha.layout, WorkspaceSerializer.deserialize(fileFor(directory, alpha.id).readText()).layout)
+        } finally {
+            Dispatchers.resetMain()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `awaited registration reports success only after the row is published`() =
+        runBlocking {
+            val directory = Files.createTempDirectory("workspace-register-await").toFile()
+            try {
+                val manager = managerOn(directory)
+                val alpha = space("awaited-register", "Alpha")
+                manager.mutations.lock()
+                val registration = async(start = CoroutineStart.UNDISPATCHED) { manager.registerWorkspaceAwait(alpha) }
+                try {
+                    assertFalse(registration.isCompleted)
+                    assertNull(manager.savedCopyOf(alpha.id))
+                } finally {
+                    manager.mutations.unlock()
+                }
+                assertEquals(alpha, withTimeout(10_000) { registration.await() })
+                assertEquals(alpha, manager.savedCopyOf(alpha.id))
+            } finally {
+                Dispatchers.resetMain()
+                directory.deleteRecursively()
+            }
+        }
 }

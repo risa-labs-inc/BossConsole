@@ -927,7 +927,7 @@ object WorkspaceMcpToolProvider : McpToolProvider, McpToolAliasProvider {
         // The file is on disk, but the picker reads the manager's in-memory list - register the
         // Space there too. List-only on purpose: a second write through the manager's own file
         // manager could land in a different directory than this one.
-        workspaceManager.registerWorkspace(workspace)
+        workspaceManager.registerWorkspaceAwait(workspace)
 
         val resultObj =
             buildJsonObject {
