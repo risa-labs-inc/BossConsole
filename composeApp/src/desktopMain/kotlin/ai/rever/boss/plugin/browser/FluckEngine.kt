@@ -31,7 +31,6 @@ import com.teamdev.jxbrowser.engine.Engine
 import com.teamdev.jxbrowser.engine.EngineOptions
 import com.teamdev.jxbrowser.engine.ProprietaryFeature
 import com.teamdev.jxbrowser.engine.Theme
-import com.teamdev.jxbrowser.engine.UserDataDirectoryAlreadyInUseException
 import com.teamdev.jxbrowser.permission.PermissionType
 import com.teamdev.jxbrowser.permission.callback.RequestPermissionCallback
 import kotlinx.coroutines.CancellationException
@@ -187,6 +186,10 @@ object FluckEngine {
         val fullStackTrace = e.stackTraceToString().lowercase()
 
         return when {
+            e is BrowserProfileInUseException -> {
+                EngineInitError.Other(e.message.orEmpty(), e)
+            }
+
             // Linux sandbox bring-up failures. Hardened distros (Ubuntu 23.10+ /
             // 24.04 restrict unprivileged user namespaces via AppArmor) can fail
             // the zygote/sandbox start now that the sandbox is on by default —
@@ -250,8 +253,8 @@ object FluckEngine {
     }
 
     /**
-     * Proactively clean up stale lock files and zombie processes on app startup.
-     * Call this early in app initialization to ensure session reuse works.
+     * Reclaim only provably stale singleton artifacts before opening the selected profile.
+     * Profile directories and live or uncertain owners are always preserved.
      */
     fun proactiveCleanupOnStartup() {
         if (proactiveCleanupDone) return
@@ -260,18 +263,9 @@ object FluckEngine {
         val selectedProfile = BrowserSettings.currentProfile
         val profileDirPath = BossDirectories.resolve(selectedProfile).toPath()
 
-        // First, kill any stale Chromium processes from previous sessions
-        killStaleChromiumProcesses()
-
-        if (profileDirPath.toFile().exists()) {
-            cleanupStaleLockFiles(profileDirPath)
-            // Also clean up any other lock-related files
-            cleanupAllLockRelatedFiles(profileDirPath)
-        }
-
-        // Clean up ALL temporary profiles from previous sessions
-        // At startup time, no temp profiles should be in use
-        cleanupAllTemporaryProfiles()
+        // Let Chromium retain its profile unless the singleton owner is provably gone.
+        // Do not kill a profile owner or remove profile directories as startup housekeeping.
+        if (profileDirPath.toFile().exists()) cleanupStaleLockFiles(profileDirPath)
     }
 
     /** Processes younger than this are never swept: a just-spawned Chromium is by definition not stale. */
@@ -393,14 +387,13 @@ object FluckEngine {
             }
 
             // If we killed any processes, wait for them to fully terminate
-            // Using Thread.sleep() is acceptable here since this runs during startup
-            // before UI initialization (per code review recommendation)
+            // Explicit profile reset runs on Dispatchers.IO, not the UI thread.
             if (killedAny) {
                 Thread.sleep(500)
             }
         } catch (e: Exception) {
-            // Cleanup is best-effort - engine startup proceeds either way
-            logger.warn(LogCategory.BROWSER, "Stale Chromium process cleanup failed - continuing startup", error = e)
+            // Cleanup is best-effort during explicit profile reset.
+            logger.warn(LogCategory.BROWSER, "Stale Chromium process cleanup failed during profile reset", error = e)
         }
     }
 
@@ -497,46 +490,6 @@ object FluckEngine {
         command.contains("chrome", ignoreCase = true) ||
             command.contains("chromium", ignoreCase = true) ||
             command.contains("jxbrowser", ignoreCase = true)
-
-    /**
-     * Clean up ALL lock-related files in the profile directory.
-     * JxBrowser/Chromium uses multiple files for locking.
-     */
-    private fun cleanupAllLockRelatedFiles(profileDir: java.nio.file.Path) {
-        val lockFiles =
-            listOf(
-                "SingletonLock",
-                "SingletonSocket",
-                "SingletonCookie",
-                "lockfile",
-                ".org.chromium.Chromium.lock", // legacy Chromium bundle id (pre-9.3.0 engines)
-                ".com.teamdev.Platinum.lock", // JxBrowser 9.3.0+ renamed the Chromium bundle id
-            )
-
-        lockFiles.forEach { fileName ->
-            val file = profileDir.resolve(fileName).toFile()
-            if (file.exists() && !file.delete()) {
-                // A surviving lock file can make the next engine start think another
-                // instance owns the profile - worth a breadcrumb, not a failure.
-                logger.debug(LogCategory.BROWSER, "Could not delete stale browser lock file", mapOf("file" to fileName))
-            }
-        }
-
-        // Also check for lock files in Default subdirectory
-        val defaultDir = profileDir.resolve("Default")
-        if (defaultDir.toFile().exists()) {
-            lockFiles.forEach { fileName ->
-                val file = defaultDir.resolve(fileName).toFile()
-                if (file.exists() && !file.delete()) {
-                    logger.debug(
-                        LogCategory.BROWSER,
-                        "Could not delete stale browser lock file",
-                        mapOf("file" to "Default/" + fileName),
-                    )
-                }
-            }
-        }
-    }
 
     // Track URLs that are being downloaded to prevent popup handler from opening tabs
     private val activeDownloadUrls = Collections.synchronizedSet(mutableSetOf<String>())
@@ -648,10 +601,8 @@ object FluckEngine {
      * Chromium takes an exclusive lock on `--user-data-dir`. [recycleWedgedEngine] bumps the
      * generation first, so every live handle reports itself stale and every tab comes straight
      * back through the [engine] getter - observed at ~400ms, long before the doomed process is
-     * gone. Without this gate that boot loses the race to the lock, and
-     * [createEngineWithProfile] quietly falls back to a throwaway `browser-profile-<millis>`
-     * directory: the user is signed out of every site they were signed into, and the session
-     * they had is stranded in a directory nothing will read again.
+     * gone. Without this gate that boot can fail while the previous engine still owns the
+     * profile. Recovery always retries that same profile, preserving authenticated sessions.
      */
     @Volatile private var recycleDrain: CountDownLatch? = null
 
@@ -839,7 +790,7 @@ object FluckEngine {
      *
      * Not covered: `chrome_crashpad_handler`, which JxBrowser reparents to pid 1 at startup, so
      * it is neither a child nor a descendant of anything we hold. It is ~10MB, holds no lock,
-     * and [killStaleChromiumProcesses] already sweeps orphaned crashpad handlers on startup.
+     * and an explicit profile reset may reclaim it through [killStaleChromiumProcesses].
      */
     internal suspend fun killEngineProcesses(processes: List<ProcessHandle>) {
         val tree =
@@ -861,7 +812,7 @@ object FluckEngine {
         if (remaining > 0) {
             logger.warn(
                 LogCategory.BROWSER,
-                "Chromium processes survived SIGKILL - replacement engine may fall back to a temp profile",
+                "Chromium processes survived SIGKILL - replacement engine may remain blocked on the same profile",
                 mapOf("remaining" to remaining),
             )
         }
@@ -1109,10 +1060,8 @@ object FluckEngine {
      * tab opened WHILE pre-warm is still booting blocks on that lock for the
      * remainder of the boot — a head start, not an exclusion.
      *
-     * The gate checks the CONFIGURED primary profile directory; the boot itself
-     * may fall back to a temp profile (browser-profile-<ts>) if the primary is
-     * locked by another instance. The two profile notions intentionally differ —
-     * the gate only decides whether the head start happens, never correctness.
+     * The gate checks the configured profile directory. Boot either opens that same
+     * profile or reports that its owner must finish; it never changes login identity.
      */
     fun prewarmInBackground(force: Boolean = false) {
         val decision =
@@ -1344,9 +1293,6 @@ object FluckEngine {
 
         // Create directories if they don't exist
         chromiumDir.toFile().mkdirs()
-
-        // Clean up old temporary profiles on startup (older than 24 hours)
-        cleanupOldTemporaryProfiles()
 
         // Try to create engine with profile handling
         return createEngineWithProfile(chromiumDir)
@@ -1722,221 +1668,13 @@ object FluckEngine {
         return if (chromiumPath.toFile().exists()) chromiumPath else null
     }
 
-    /**
-     * Clean up stale lock files from a previous BOSS session that didn't close properly.
-     * On Linux, Chromium creates SingletonLock as a symlink to "spark-<hostname>-<pid>".
-     * If the PID is no longer running, the lock is stale and can be safely removed.
-     */
-    private fun cleanupStaleLockFiles(profileDir: java.nio.file.Path): Boolean {
-        val lockFile = profileDir.resolve("SingletonLock").toFile()
-        val socketFile = profileDir.resolve("SingletonSocket").toFile()
-        val cookieFile = profileDir.resolve("SingletonCookie").toFile()
-
-        if (!lockFile.exists()) {
-            return false // No lock to clean
-        }
-
-        // On Linux, SingletonLock is a symlink to "spark-<hostname>-<pid>"
-        // Check if the PID is still running
-        try {
-            val isSymlink = Files.isSymbolicLink(lockFile.toPath())
-
-            if (isSymlink) {
-                val target = Files.readSymbolicLink(lockFile.toPath()).toString()
-
-                // Parse PID from "spark-hostname-12345" or similar format
-                val pid = target.substringAfterLast("-").toLongOrNull()
-
-                if (pid != null) {
-                    // Check if process is still running
-                    val processHandle = ProcessHandle.of(pid)
-                    val isRunning = processHandle.isPresent
-
-                    if (isRunning) {
-                        // Additional check: verify it's actually a BOSS/JxBrowser process
-                        // not just a reused PID from another application
-                        val processInfo = processHandle.orElse(null)
-                        val command = processInfo?.info()?.command()?.orElse(null)
-
-                        // If it's not a Java process, it's likely a reused PID
-                        val isJavaProcess = command?.contains("java", ignoreCase = true) == true
-                        if (!isJavaProcess) {
-                            deleteLockFiles(lockFile, socketFile, cookieFile)
-                            return true
-                        }
-                    } else {
-                        deleteLockFiles(lockFile, socketFile, cookieFile)
-                        return true
-                    }
-                } else {
-                    // Couldn't parse PID - try to clean up anyway if lock file is old
-                    val lastModified = lockFile.lastModified()
-                    val ageMinutes = (System.currentTimeMillis() - lastModified) / (1000 * 60)
-
-                    // If lock is older than 5 minutes, assume it's stale
-                    if (ageMinutes > 5) {
-                        deleteLockFiles(lockFile, socketFile, cookieFile)
-                        return true
-                    }
-                }
-            } else {
-                // Not a symlink (Windows or other OS) - check file age
-                val lastModified = lockFile.lastModified()
-                val ageMinutes = (System.currentTimeMillis() - lastModified) / (1000 * 60)
-
-                // On non-Linux, if lock is older than 5 minutes and we're starting fresh, clean it
-                if (ageMinutes > 5) {
-                    deleteLockFiles(lockFile, socketFile, cookieFile)
-                    return true
-                }
-            }
-        } catch (e: Exception) {
-            logger.warn(
-                LogCategory.BROWSER,
-                "Could not inspect profile lock files - attempting cleanup anyway",
-                error = e,
-            )
-
-            // If we can't check, try to clean up anyway
-            try {
-                deleteLockFiles(lockFile, socketFile, cookieFile)
-                return true
-            } catch (e2: Exception) {
-                // Cleanup failed too - caller falls back to a temporary profile
-                logger.warn(LogCategory.BROWSER, "Stale lock-file cleanup failed - profile stays locked", error = e2)
-            }
-        }
-
-        return false
-    }
-
-    private fun deleteLockFiles(
-        lockFile: java.io.File,
-        socketFile: java.io.File,
-        cookieFile: java.io.File,
-    ) {
-        // Use Files.deleteIfExists which handles symlinks properly on macOS
-        // File.delete() can silently fail on dangling symlinks
-        listOf(lockFile, socketFile, cookieFile).forEach { file ->
-            try {
-                Files.deleteIfExists(file.toPath())
-            } catch (e: Exception) {
-                // Fallback to File.delete()
-                logger.debug(
-                    LogCategory.BROWSER,
-                    "Files.deleteIfExists failed for lock file - falling back to File.delete",
-                    mapOf("file" to file.name, "error" to e.toString()),
-                )
-                file.delete()
-            }
-        }
-    }
-
-    /**
-     * Clean up old temporary profiles to prevent disk space accumulation.
-     * Deletes browser-profile-* directories older than 24 hours.
-     * Called during engine initialization (may run alongside active engine).
-     */
-    private fun cleanupOldTemporaryProfiles() {
-        try {
-            val bossDir = BossDirectories.rootDir
-            val oneDayAgo = System.currentTimeMillis() - (24 * 60 * 60 * 1000)
-
-            bossDir
-                .listFiles()
-                ?.filter {
-                    it.isDirectory &&
-                        it.name.startsWith("browser-profile-") &&
-                        it.name != "browser-profile" &&
-                        it.lastModified() < oneDayAgo
-                }?.forEach { dir ->
-                    dir.deleteRecursively()
-                }
-        } catch (e: Exception) {
-            // Housekeeping only - old temp profiles are retried next startup
-            logger.debug(LogCategory.BROWSER, "Old temporary profile cleanup failed", mapOf("error" to e.toString()))
-        }
-    }
-
-    /**
-     * Clean up ALL temporary profiles on startup.
-     * At startup time, no temp profiles should be in use — they are always
-     * leftovers from crashed/killed sessions. Safe to delete unconditionally.
-     */
-    private fun cleanupAllTemporaryProfiles() {
-        try {
-            val bossDir = BossDirectories.rootDir
-            var cleanedCount = 0
-
-            bossDir
-                .listFiles()
-                ?.filter {
-                    it.isDirectory &&
-                        it.name.startsWith("browser-profile-") &&
-                        it.name != "browser-profile"
-                }?.forEach { dir ->
-                    if (dir.deleteRecursively()) {
-                        cleanedCount++
-                    }
-                }
-
-            if (cleanedCount > 0) {
-                logger.info(
-                    LogCategory.BROWSER,
-                    "Cleaned up temporary browser profiles",
-                    mapOf(
-                        "count" to cleanedCount,
-                    ),
-                )
-            }
-        } catch (e: Exception) {
-            logger.debug(
-                LogCategory.BROWSER,
-                "Error cleaning temporary profiles",
-                mapOf(
-                    "error" to (e.message ?: "unknown"),
-                ),
-            )
-        }
-    }
+    /** Only reclaim singleton artifacts whose same-machine owner is known to have exited. */
+    private fun cleanupStaleLockFiles(profileDir: java.nio.file.Path): Boolean = BrowserProfileRecovery.removeStaleLock(profileDir)
 
     private fun createEngineWithProfile(chromiumDir: java.nio.file.Path): Engine {
-        val selectedProfile = BrowserSettings.currentProfile
-        val profileDirPath = BossDirectories.resolve(selectedProfile).toPath()
-        profileDirPath.toFile().mkdirs()
-
+        val profileDirPath = BossDirectories.resolve(BrowserSettings.currentProfile).toPath()
         return try {
-            createEngineInstance(chromiumDir, profileDirPath)
-        } catch (e: UserDataDirectoryAlreadyInUseException) {
-            logger.warn(
-                LogCategory.BROWSER,
-                "Profile directory already in use - trying lock cleanup, then temp profile",
-                error = e,
-            )
-            // Try to clean up stale lock files first
-            if (cleanupStaleLockFiles(profileDirPath)) {
-                try {
-                    return createEngineInstance(chromiumDir, profileDirPath)
-                } catch (e2: Exception) {
-                    // Retry after cleanup still failed - fall through to temporary profile
-                    logger.warn(
-                        LogCategory.BROWSER,
-                        "Engine creation still failing after lock cleanup - using temporary profile",
-                        error = e2,
-                    )
-                }
-            }
-
-            // Profile is genuinely in use by another process, use temporary
-            val tempProfile = "browser-profile-${System.currentTimeMillis()}"
-            val tempProfilePath = BossDirectories.resolve(tempProfile).toPath()
-            tempProfilePath.toFile().mkdirs()
-
-            try {
-                createEngineInstance(chromiumDir, tempProfilePath)
-            } catch (e2: Exception) {
-                throw e2
-            }
+            BrowserProfileRecovery.open(profileDirPath) { profile -> createEngineInstance(chromiumDir, profile) }
         } catch (e: Exception) {
             initializationError = e
             throw e
@@ -3623,7 +3361,7 @@ object FluckEngine {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             var engineClosed = false
             var profileDeleted = false
-            var tempProfilesCleaned = false
+            val tempProfilesCleaned = false
 
             try {
                 // Step 1: Close current engine if it exists
@@ -3686,19 +3424,8 @@ object FluckEngine {
                     profileDeleted = true // Nothing to delete is success
                 }
 
-                // Step 5: Also clean up temporary profiles
-                try {
-                    cleanupOldTemporaryProfiles()
-                    tempProfilesCleaned = true
-                } catch (e: Exception) {
-                    // Not critical - continue
-                    logger.debug(
-                        LogCategory.BROWSER,
-                        "Temporary profile cleanup failed during reset",
-                        mapOf("error" to e.toString()),
-                    )
-                    tempProfilesCleaned = false
-                }
+                // Reset is scoped to the selected profile. Old recovery profiles may contain
+                // authenticated sessions and must remain available for deliberate recovery.
 
                 ResetResult(
                     success = true,
