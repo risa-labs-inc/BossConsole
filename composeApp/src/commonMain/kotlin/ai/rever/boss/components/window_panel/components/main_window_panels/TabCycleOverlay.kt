@@ -121,6 +121,12 @@ private fun TabCycleOverlay(
                 )
             }
         }
+        Text(
+            text = "Esc to cancel",
+            color = BossTheme.colors.textSecondary,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        )
     }
 }
 

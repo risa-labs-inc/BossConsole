@@ -86,8 +86,10 @@ another can indicate different key names, focus routing, modifiers or lifecycle 
 - `tab.new` - Open new tab dialog
 - `tab.close` - Close current tab (or window if last tab)
 - `tab.next` / `tab.previous` - Step tabs following the configured tab-switch mode (MRU by
-  default, with the switcher overlay). Held-modifier driven: the MRU cycle commits when the
-  modifier is released.
+  default, with the switcher overlay). Holding the modifier previews candidates without
+  mounting their content. Releasing it activates only the highlighted tab; Escape cancels
+  without changing the active tab. A delayed UI collector retains commit/cancel actions
+  even when its step buffer fills.
 - `tab.reopen_closed` - Reopen the most recently closed tab. Works for every tab type; the
   history is per window and holds 25 entries
 - `tab.next_positional` / `tab.previous_positional` - Step in tab-bar order regardless of the

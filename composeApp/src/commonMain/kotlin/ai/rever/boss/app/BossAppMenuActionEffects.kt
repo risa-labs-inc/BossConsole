@@ -20,6 +20,7 @@ import ai.rever.boss.components.window_panel.NavigationDirection
 import ai.rever.boss.components.window_panel.SplitOrientation
 import ai.rever.boss.components.window_panel.SplitViewState
 import ai.rever.boss.components.window_panel.SplitViewStateRegistry
+import ai.rever.boss.components.window_panel.components.main_window_panels.BossTabsComponent
 import ai.rever.boss.components.wizard.plugin.PluginWizardIntegration
 import ai.rever.boss.components.workspaces.LayoutWorkspace
 import ai.rever.boss.components.workspaces.SaveInFlightLatch
@@ -42,9 +43,14 @@ import ai.rever.boss.window.WindowOperations
 import ai.rever.boss.window.WindowProjectState
 import ai.rever.boss.window.withNextDensity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -196,39 +202,69 @@ internal fun BossAppMenuActionEffects(
             }.launchIn(this)
     }
 
-    // Tab switching (Ctrl+Tab). Next/previous "steps" and the MRU "commit" share ONE ordered
-    // stream so a step (Tab keydown) is always applied before its commit (modifier keyup) —
-    // a single collector preserves emission order; separate flows would not guarantee it.
+    var tabCycleOwner by remember(windowId) { mutableStateOf<BossTabsComponent?>(null) }
+    val activeTabPanel = splitViewState.getPanelTabsComponent(splitViewState.activePanelId)
+    LaunchedEffect(activeTabPanel) {
+        if (tabCycleOwner !== activeTabPanel) {
+            tabCycleOwner?.cancelTabCycle()
+            tabCycleOwner = null
+            state.tabCycleOverlay = null
+        }
+    }
+    LaunchedEffect(windowId) {
+        // Direct selection, tab removal and plugin unload cancel the component's cycle.
+        // Observe that cancellation instead of keeping an orphaned copy of its HUD data.
+        snapshotFlow { tabCycleOwner?.currentCycleOverlay() }.collect { state.tabCycleOverlay = it }
+    }
+    DisposableEffect(windowId) {
+        onDispose { tabCycleOwner?.cancelTabCycle() }
+    }
+
+    // One ordered stream keeps modifier-up behind its steps, even when the UI is delayed.
     LaunchedEffect(windowId) {
         MenuActionsHandler.tabSwitchEvents
             .onEach { (eventWindowId, action) ->
                 if (eventWindowId != windowId) return@onEach
                 val comp = splitViewState.getPanelTabsComponent(splitViewState.activePanelId)
                 when (action) {
-                    MenuActionsHandler.TabSwitchAction.NEXT -> {
-                        comp?.switchToNextTab()
-                        // Non-null only during an MRU cycle; drives the switcher overlay.
-                        state.tabCycleOverlay = comp?.currentCycleOverlay()
-                    }
-
-                    MenuActionsHandler.TabSwitchAction.PREVIOUS -> {
-                        comp?.switchToPreviousTab()
+                    MenuActionsHandler.TabSwitchAction.NEXT,
+                    MenuActionsHandler.TabSwitchAction.PREVIOUS,
+                    -> {
+                        if (tabCycleOwner !== comp) tabCycleOwner?.cancelTabCycle()
+                        tabCycleOwner = comp
+                        if (action == MenuActionsHandler.TabSwitchAction.NEXT) {
+                            comp?.switchToNextTab()
+                        } else {
+                            comp?.switchToPreviousTab()
+                        }
                         state.tabCycleOverlay = comp?.currentCycleOverlay()
                     }
 
                     MenuActionsHandler.TabSwitchAction.COMMIT -> {
-                        comp?.commitTabCycle()
+                        val owner = tabCycleOwner
+                        tabCycleOwner = null
+                        state.tabCycleOverlay = null
+                        // Clear the HUD before activating the one chosen plugin tab.
+                        owner?.commitTabCycle()
+                    }
+
+                    MenuActionsHandler.TabSwitchAction.CANCEL -> {
+                        tabCycleOwner?.cancelTabCycle()
+                        tabCycleOwner = null
                         state.tabCycleOverlay = null
                     }
 
-                    // Discrete chords (Cmd+Opt+Arrow, Cmd+Shift+Bracket): step in tab-bar order
-                    // and leave the overlay alone - there is no cycle for it to describe.
-                    MenuActionsHandler.TabSwitchAction.NEXT_POSITIONAL -> {
-                        comp?.switchToNextTabPositional()
-                    }
-
-                    MenuActionsHandler.TabSwitchAction.PREVIOUS_POSITIONAL -> {
-                        comp?.switchToPreviousTabPositional()
+                    MenuActionsHandler.TabSwitchAction.NEXT_POSITIONAL,
+                    MenuActionsHandler.TabSwitchAction.PREVIOUS_POSITIONAL,
+                    -> {
+                        tabCycleOwner?.cancelTabCycle()
+                        tabCycleOwner = null
+                        state.tabCycleOverlay = null
+                        if (action == MenuActionsHandler.TabSwitchAction.NEXT_POSITIONAL) {
+                            comp?.switchToNextTabPositional()
+                        } else {
+                            comp?.switchToPreviousTabPositional()
+                        }
                     }
                 }
             }.launchIn(this)

@@ -45,15 +45,7 @@ object AWTKeyboardInterceptor {
 
     private val doubleShiftGesture = DoubleShiftGesture()
 
-    // MRU tab-cycle tracking. Set when Ctrl+Tab starts a cycle in MRU mode, alongside the
-    // physical keycode of the modifier sustaining it; the cycle commits only when THAT
-    // modifier is released. This avoids (a) emitting a commit on every unrelated Ctrl/Cmd
-    // keyup, and (b) committing early when a different modifier is released mid-cycle.
-    // Accessed only from the AWT event dispatch thread. Process-global (like the double-
-    // shift state above): cycling in one window then focusing another without releasing the
-    // modifier is a benign mismatch — the stray release just no-ops downstream.
-    private var tabCycleModifierKeyCode = -1
-    private var tabCycleWindowId: String? = null
+    private val tabCycleInput = TabCycleInputState()
     internal val claimedKeys = ConcurrentHashMap.newKeySet<Int>()
 
     /**
@@ -140,7 +132,7 @@ object AWTKeyboardInterceptor {
                     if (removed) claimedKeys.remove(entry.key)
                 }
             }
-            if (tabCycleWindowId == windowId) finishTabCycle()
+            if (tabCycleInput.windowId == windowId) tabCycleInput.finish()
             windowContextMap.remove(windowId)
         }
     }
@@ -193,7 +185,7 @@ object AWTKeyboardInterceptor {
                 // BossConsole#490 requires this to drop the held state, and a print still
                 // armed for release, rather than leave it for whichever key releases next.
                 cancelPendingShortcut()
-                finishTabCycle()
+                tabCycleInput.finish()
             }
         KeyboardFocusManager.getCurrentKeyboardFocusManager().addPropertyChangeListener("focusedWindow", focusListener)
         isInstalled = true
@@ -204,23 +196,26 @@ object AWTKeyboardInterceptor {
         event: KeyEvent,
         windowId: String? = findWindowId(KeyboardFocusManager.getCurrentKeyboardFocusManager().focusedWindow),
     ): Boolean {
+        val cycleCancelled = tabCycleInput.onKeyPressed(event, windowId)
+        if (cycleCancelled) claimedKeys.add(event.keyCode)
         // A modifier coming up before the primary key is ordinary fast typing, not a cancel
         // (BossConsole#1568): the chord already ran on its press. Shift never reaches
         // handleKeyReleased, so this runs here, ahead of the Shift gesture and the MRU commit.
         if (event.id == KeyEvent.KEY_RELEASED && isModifierOnlyKey(event.keyCode)) {
             releaseHeldChords()
-            if (event.keyCode == tabCycleModifierKeyCode) finishTabCycle()
+            tabCycleInput.onModifierReleased(event.keyCode)
         }
         if (event.keyCode == KeyEvent.VK_SHIFT) return handleShiftEvent(event, windowId)
         if (event.id == KeyEvent.KEY_PRESSED && !isModifierOnlyKey(event.keyCode)) {
             doubleShiftGesture.reset()
         }
         val handled =
-            when (event.id) {
-                KeyEvent.KEY_RELEASED -> handleKeyReleased(event)
-                KeyEvent.KEY_PRESSED -> windowId != null && handleKeyPressed(event, windowId)
-                else -> false
-            }
+            cycleCancelled ||
+                when (event.id) {
+                    KeyEvent.KEY_RELEASED -> handleKeyReleased(event)
+                    KeyEvent.KEY_PRESSED -> windowId != null && handleKeyPressed(event, windowId)
+                    else -> false
+                }
         if (handled) event.consume()
         return handled
     }
@@ -234,13 +229,6 @@ object AWTKeyboardInterceptor {
         MenuActionsHandler.triggerOpenGlobalSearch(windowId)
         event.consume()
         return true
-    }
-
-    private fun finishTabCycle() {
-        val windowId = tabCycleWindowId
-        tabCycleModifierKeyCode = -1
-        tabCycleWindowId = null
-        if (windowId != null) MenuActionsHandler.triggerCommitTabCycle(windowId)
     }
 
     /**
@@ -260,7 +248,7 @@ object AWTKeyboardInterceptor {
         windowIdMap.clear()
         windowContextMap.clear()
         cancelPendingShortcut()
-        finishTabCycle()
+        tabCycleInput.finish()
     }
 
     /**
@@ -397,8 +385,7 @@ object AWTKeyboardInterceptor {
     ) {
         val cyclesTabs = match.binding.actionId in setOf(KeymapActions.TAB_NEXT, KeymapActions.TAB_PREVIOUS)
         if (cyclesTabs && KeymapSettingsManager.currentSettings.value.tabSwitchMode == TabSwitchMode.MRU) {
-            tabCycleWindowId = windowId
-            tabCycleModifierKeyCode = cyclingModifierKeyCode(match.keystroke)
+            tabCycleInput.arm(windowId, cyclingModifierKeyCode(match.keystroke))
         }
     }
 

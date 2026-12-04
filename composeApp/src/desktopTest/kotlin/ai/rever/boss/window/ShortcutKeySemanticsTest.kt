@@ -228,6 +228,42 @@ class ShortcutKeySemanticsTest {
     }
 
     @Test
+    fun `Escape cancels the preview and the later modifier release cannot commit it`() {
+        useBindings(KeyBinding(actionId = KeymapActions.TAB_NEXT, key = "Tab", modifiers = listOf("Cmd")))
+        settingsState.value = settingsState.value.copy(tabSwitchMode = TabSwitchMode.MRU)
+        val events = mutableListOf<MenuActionsHandler.TabSwitchAction>()
+        val job = collectTabSwitches(events)
+        try {
+            assertTrue(dispatchKeyEvent(key(KeyEvent.KEY_PRESSED, KeyEvent.VK_TAB)))
+            assertTrue(dispatchKeyEvent(key(KeyEvent.KEY_RELEASED, KeyEvent.VK_TAB)))
+            assertTrue(dispatchKeyEvent(key(KeyEvent.KEY_PRESSED, KeyEvent.VK_ESCAPE)))
+            assertTrue(dispatchKeyEvent(key(KeyEvent.KEY_RELEASED, KeyEvent.VK_ESCAPE)))
+            assertFalse(dispatchKeyEvent(modifierRelease()))
+            assertEquals(listOf(NEXT, MenuActionsHandler.TabSwitchAction.CANCEL), events)
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun `a lost modifier release is recovered from the next key mask without swallowing typing`() {
+        useBindings(KeyBinding(actionId = KeymapActions.TAB_NEXT, key = "Tab", modifiers = listOf("Cmd")))
+        settingsState.value = settingsState.value.copy(tabSwitchMode = TabSwitchMode.MRU)
+        val events = mutableListOf<MenuActionsHandler.TabSwitchAction>()
+        val job = collectTabSwitches(events)
+        try {
+            assertTrue(dispatchKeyEvent(key(KeyEvent.KEY_PRESSED, KeyEvent.VK_TAB)))
+            assertTrue(dispatchKeyEvent(key(KeyEvent.KEY_RELEASED, KeyEvent.VK_TAB)))
+            assertFalse(dispatchKeyEvent(key(KeyEvent.KEY_PRESSED, KeyEvent.VK_A, modifiers = 0)))
+            assertEquals(listOf(NEXT, COMMIT), events)
+            assertFalse(dispatchKeyEvent(modifierRelease()))
+            assertEquals(listOf(NEXT, COMMIT), events)
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
     fun `an unavailable host binding leaves both events unclaimed`() {
         useBindings(KeyBinding(actionId = KeymapActions.QUICK_SWITCHER_OPEN, key = "T", modifiers = listOf("Cmd")))
         for (id in listOf(KeyEvent.KEY_PRESSED, KeyEvent.KEY_RELEASED)) {
