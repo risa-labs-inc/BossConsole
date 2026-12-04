@@ -11,13 +11,17 @@
 --     its meaning, so older clients still skip those peers instead of probing (and waking) them.
 --   * fluck_a2a_mint_ticket accepts an asleep target.
 --   * The sweep keeps an asleep pod's rows (for up to 30 days of silence).
--- Rollback: supabase/rollbacks/20261204120000_fluck_a2a_asleep_rollback.sql (in the PR description).
+-- A report counts for an hour (the provisioner resends the whole set every 10 min): a provisioner that stops reporting
+-- leaves nothing reachable for long. The three functions re-emitted below match prod's pg_get_functiondef on 4 Dec 2026
+-- (= 20261104120000) plus the marked changes. Rollback: supabase/ops/20261204120000_fluck_a2a_asleep_rollback.sql.
 
 CREATE TABLE IF NOT EXISTS public.fluck_web_asleep (
     pod_id       text PRIMARY KEY CHECK (pod_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
     -- The provisioner deployment that reported it (OPTIMIST_DEPLOYMENT): a resync replaces only its own rows.
     deployment   text NOT NULL DEFAULT 'optimist' CHECK (deployment ~ '^[a-z][a-z0-9-]{0,62}$'),
-    asleep_since timestamptz NOT NULL DEFAULT now()
+    asleep_since timestamptz NOT NULL DEFAULT now(),
+    -- Refreshed by every report naming it (the 10-min resync): a report older than an hour no longer counts.
+    reported_at  timestamptz NOT NULL DEFAULT now()
 );
 COMMENT ON TABLE public.fluck_web_asleep IS
     'Optimist pods asleep (idle-pod sleep), reported by the provisioner. Their agents are reachable: the front door wakes the pod.';
@@ -29,13 +33,14 @@ CREATE OR REPLACE FUNCTION public.fluck_web_pod_of(p_instance_id text)
 RETURNS text LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
     SELECT pg_catalog.substring(p_instance_id, '^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(-|$)');
 $$;
-REVOKE ALL ON FUNCTION public.fluck_web_pod_of(text) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.fluck_web_pod_of(text) FROM PUBLIC, anon, authenticated;
 
--- Asleep, and heard from within 30 days (a pod gone for good does not stay reachable forever).
+-- Asleep (reported within the hour), and heard from within 30 days (a pod gone for good does not stay reachable).
 CREATE OR REPLACE FUNCTION public.fluck_web_instance_asleep(p_instance_id text, p_last_seen timestamptz)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
-    SELECT p_last_seen > now() - interval '30 days' AND EXISTS (
-        SELECT 1 FROM public.fluck_web_asleep a WHERE a.pod_id = public.fluck_web_pod_of(p_instance_id));
+    SELECT coalesce(p_last_seen > now() - interval '30 days', false) AND EXISTS (
+        SELECT 1 FROM public.fluck_web_asleep a
+        WHERE a.pod_id = public.fluck_web_pod_of(p_instance_id) AND a.reported_at > now() - interval '1 hour');
 $$;
 REVOKE ALL ON FUNCTION public.fluck_web_instance_asleep(text, timestamptz) FROM PUBLIC, anon, authenticated;
 
@@ -61,6 +66,8 @@ BEGIN
     IF p_deployment IS NULL OR p_deployment !~ '^[a-z][a-z0-9-]{0,62}$' THEN
         RAISE EXCEPTION 'invalid_deployment' USING ERRCODE = 'P0001';
     END IF;
+    -- One report at a time: a resync and a batch never interleave their deletes and inserts.
+    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('fluck_web_mark_asleep', 27));
     IF p_replace THEN
         DELETE FROM public.fluck_web_asleep a WHERE a.deployment = p_deployment AND NOT (a.pod_id = ANY (p_asleep));
     ELSE
@@ -68,11 +75,15 @@ BEGIN
     END IF;
     GET DIAGNOSTICS m = ROW_COUNT;
     n := n + m;
-    INSERT INTO public.fluck_web_asleep (pod_id, deployment)
-        SELECT DISTINCT x, p_deployment FROM pg_catalog.unnest(p_asleep) x
-        WHERE NOT (x = ANY (p_awake))
-        ON CONFLICT (pod_id) DO NOTHING;
-    GET DIAGNOSTICS m = ROW_COUNT;
+    -- New rows count as changes; a refresh of one already there (reported_at) does not.
+    WITH put AS (
+        INSERT INTO public.fluck_web_asleep AS a (pod_id, deployment)
+            SELECT DISTINCT x, p_deployment FROM pg_catalog.unnest(p_asleep) x
+            WHERE NOT (x = ANY (p_awake))
+            ON CONFLICT (pod_id) DO UPDATE SET reported_at = now(), deployment = EXCLUDED.deployment
+            RETURNING (a.xmax = 0) AS fresh
+    )
+    SELECT count(*) FILTER (WHERE fresh) INTO m FROM put;
     RETURN n + m;
 END;
 $$;
@@ -88,7 +99,9 @@ BEGIN
     IF random() < 0.1 THEN
         DELETE FROM public.fluck_web_instances i
         WHERE i.last_seen_at < now() - interval '15 minutes'
-          AND NOT public.fluck_web_instance_asleep(i.instance_id, i.last_seen_at);
+          AND NOT (i.last_seen_at > now() - interval '30 days' AND EXISTS (
+              SELECT 1 FROM public.fluck_web_asleep a
+              WHERE a.pod_id = public.fluck_web_pod_of(i.instance_id) AND a.reported_at > now() - interval '1 hour'));
     END IF;
     RETURN NEW;
 END;
@@ -153,7 +166,9 @@ BEGIN
         -- A colleague is reachable only on an instance of the caller's own product.
         WHERE b.src <> 'org' OR i.agent_kind = my_kind
         ORDER BY (i.user_id = actor) DESC, (b.src = 'link') DESC,
-                 (i.last_seen_at > now() - interval '90 seconds') DESC, i.last_seen_at DESC
+                 (i.last_seen_at > now() - interval '90 seconds') DESC,
+                 -- Asleep (reachable) before plain offline.
+                 public.fluck_web_instance_asleep(i.instance_id, i.last_seen_at) DESC, i.last_seen_at DESC
         LIMIT 500;
 END;
 $$;
