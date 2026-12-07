@@ -14,7 +14,7 @@ androidx-lifecycle = "2.11.0"
 # of an incompatible-plugin rejection at load time.
 compose-multiplatform = "1.12.1"
 compose-icons = "1.1.1"
-decompose = "3.5.0"
+decompose = "3.6.2"
 detekt = "1.23.8"
 essenty = "2.7.1"
 junit-jupiter = "6.1.3"
