@@ -19,8 +19,8 @@ Routes (every call carries the caller's BOSS JWT; decided with `user_has_org_per
 
 | Route | Needs | Does |
 |---|---|---|
-| `/repos/link` | agents.evolve | Records `owner/name`, GitHub repo id, base version, whether main is protected. Same repo refreshes; a different repo is refused once builds exist; a repo another agent links is refused. |
-| `/authorize` | agents.evolve | Fresh check before each Max repo operation. Returns the repo only. |
+| `/repos/link` | agents.evolve or agents.publish | Records `owner/name`, GitHub repo id, base version, whether main is protected. Same repo refreshes; a different repo is refused once builds exist; a repo another agent links is refused. |
+| `/authorize` | agents.evolve or agents.publish | Fresh check before each Max repo operation. Returns the repo only. |
 | `/builds` | agents.view | Repo and imported builds. |
 | `/builds/upload` | agents.publish | One-time upload URL under `<org>/<agent>/incoming/<uuid>.jar` (≤49 MiB: the published adapter wraps the engine and the plugin store stops at 50 MiB). Known SHA-256 returns the existing build. |
 | `/builds/import` | agents.publish | Reads the upload, recomputes SHA-256 (must equal the claim), checks the jar is a Max engine whose packed source is the claimed commit and whose adapter template enforces pins (`repo-engine-pin-v1`), stores it at `<org>/<agent>/<sha256>.jar`, deletes the incoming object. |
