@@ -12,6 +12,8 @@ const ADMIN = "0c000000-0000-4000-8000-000000000003";
 const EDITOR = "0c000000-0000-4000-8000-000000000004";
 const OUTSIDER = "0c000000-0000-4000-8000-000000000005";
 const VIEWER = "0c000000-0000-4000-8000-000000000006";
+const MANAGER = "0c000000-0000-4000-8000-000000000007";
+const EDIT_ONLY = "0c000000-0000-4000-8000-000000000008";
 const UPLOAD = "0e000000-0000-4000-8000-000000000001";
 const SHA = "a".repeat(40);
 const OTHER_SHA = "b".repeat(40);
@@ -20,6 +22,9 @@ const PERMS: Record<string, string[]> = {
   [ADMIN]: ["agents.view", "agents.edit", "agents.publish", "agents.evolve"],
   [EDITOR]: ["agents.view", "agents.edit", "agents.evolve"],
   [VIEWER]: ["agents.view"],
+  // agent_manager: publish without evolve.
+  [MANAGER]: ["agents.view", "agents.edit", "agents.publish"],
+  [EDIT_ONLY]: ["agents.view", "agents.edit"],
   [OUTSIDER]: [],
 };
 
@@ -168,6 +173,31 @@ Deno.test("authorize: needs agents.evolve and a linked repo; returns only the re
   assert(!JSON.stringify(r.body).includes("token"));
   w.state.repo!.state = "error";
   assertEquals((await w.post("/authorize", { agent_id: AGENT })).body.error, "repo_not_ready");
+});
+
+Deno.test("link and authorize: agents.publish alone suffices; view/edit only 403; outsider 404", async () => {
+  const w = world();
+  for (const u of [VIEWER, EDIT_ONLY]) {
+    assertEquals((await w.post("/repos/link", { agent_id: AGENT, check: true }, u)).status, 403, u);
+    assertEquals((await w.link({}, u)).status, 403, u);
+  }
+  assertEquals((await w.post("/repos/link", { agent_id: AGENT, check: true }, OUTSIDER)).status, 404);
+  assertEquals((await w.link({}, OUTSIDER)).status, 404);
+  assertEquals(w.state.repo, null);
+  assertEquals((await w.post("/repos/link", { agent_id: AGENT, check: true }, MANAGER)).body, { ok: true, repo: null });
+  assertEquals((await w.link({}, MANAGER)).status, 200);
+  assertEquals(w.state.repo?.repo_id, 4242);
+  assertEquals((await w.post("/authorize", { agent_id: AGENT }, MANAGER)).body.repo, "acme-inc/acme-max");
+  for (const u of [VIEWER, EDIT_ONLY]) assertEquals((await w.post("/authorize", { agent_id: AGENT }, u)).status, 403, u);
+  assertEquals((await w.post("/authorize", { agent_id: AGENT }, OUTSIDER)).status, 404);
+  // End to end: the same publish-only member imports the build it made.
+  const jar = engineJar();
+  const sha = await sha256Hex(jar);
+  const u = await w.post("/builds/upload", { agent_id: AGENT, sha256: sha, size: jar.length }, MANAGER);
+  assertEquals(u.status, 200);
+  w.state.objects.set(`${ORG}/${AGENT}/incoming/${u.body.upload_id}.jar`, jar);
+  const i = await w.post("/builds/import", { agent_id: AGENT, upload_id: u.body.upload_id, commit: SHA, sha256: sha }, MANAGER);
+  assertEquals(i.status, 201);
 });
 
 Deno.test("import: upload URL, verify checksum and commit, store by sha256, remove the incoming object", async () => {

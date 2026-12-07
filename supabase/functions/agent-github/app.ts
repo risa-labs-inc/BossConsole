@@ -80,6 +80,14 @@ export function createApp(options: AppOptions = {}) {
     for (const p of perms) if (!(await db.can(userId, a!.org_id, p))) fail(403, "permission_denied");
     return a!;
   }
+  /** Repo setup is building work: agents.evolve (editors) or agents.publish (agent_manager), no role preset change. */
+  async function builderAgentFor(userId: string, agentId: string) {
+    const a = await agentFor(userId, agentId);
+    if (!(await db.can(userId, a.org_id, "agents.evolve")) && !(await db.can(userId, a.org_id, "agents.publish"))) {
+      fail(403, "permission_denied");
+    }
+    return a;
+  }
   async function readyRepo(agentId: string) {
     const r = await db.repo(agentId) ?? fail(404, "no_repo");
     if (r.state !== "ready") fail(409, "repo_not_ready");
@@ -95,7 +103,7 @@ export function createApp(options: AppOptions = {}) {
     // After the person's Max created the repo with their own gh and pushed stock and main.
     async "/repos/link"(req, user) {
       const o = await body(req);
-      const a = await agentFor(user, uuidOf(o, "agent_id"), "agents.evolve");
+      const a = await builderAgentFor(user, uuidOf(o, "agent_id"));
       // Max asks first, before it creates anything on GitHub.
       if (o.check === true) {
         const have = await db.repo(a.id);
@@ -120,7 +128,7 @@ export function createApp(options: AppOptions = {}) {
     // Fresh authorization before each of Max's repo operations: the repo it may work on, nothing else.
     async "/authorize"(req, user) {
       const o = await body(req);
-      const a = await agentFor(user, uuidOf(o, "agent_id"), "agents.evolve");
+      const a = await builderAgentFor(user, uuidOf(o, "agent_id"));
       return json(200, repoView(await readyRepo(a.id)));
     },
     async "/builds"(req, user) {
