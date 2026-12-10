@@ -101,6 +101,8 @@ export function restDeps(): Deps {
         p_sha256: a.sha256,
         p_size: a.size,
         p_skip_review: a.skipReview,
+        // Only when set: a database without the parameter still takes every upload that has none.
+        ...(a.setupMessage !== null ? { p_setup_message: a.setupMessage } : {}),
       });
       if (!r.ok) {
         await r.body?.cancel();

@@ -76,9 +76,9 @@ grant execute on function pg_temp.u(text), pg_temp.as_user(text), pg_temp.as_ano
 select is((select count(*)::int from public.platform_flags where key in
     ('marketplace_bundles', 'marketplace_restricted_listings', 'marketplace_http_connectors', 'marketplace_script_connectors')
     and value = 'false'::jsonb), 4, 'the four flags ship off');
-select ok(not has_function_privilege('authenticated', 'public.marketplace_submit_bundle(uuid, jsonb, text, text, int, boolean)', 'execute')
-      and not has_function_privilege('anon', 'public.marketplace_submit_bundle(uuid, jsonb, text, text, int, boolean)', 'execute')
-      and has_function_privilege('service_role', 'public.marketplace_submit_bundle(uuid, jsonb, text, text, int, boolean)', 'execute'),
+select ok(not has_function_privilege('authenticated', 'public.marketplace_submit_bundle(uuid, jsonb, text, text, int, boolean, text)', 'execute')
+      and not has_function_privilege('anon', 'public.marketplace_submit_bundle(uuid, jsonb, text, text, int, boolean, text)', 'execute')
+      and has_function_privilege('service_role', 'public.marketplace_submit_bundle(uuid, jsonb, text, text, int, boolean, text)', 'execute'),
     'submit_bundle is service-role only');
 select ok(not has_function_privilege('authenticated', 'public.marketplace_bundle_access(uuid, uuid)', 'execute')
       and not has_function_privilege('anon', 'public.marketplace_bundle_access(uuid, uuid)', 'execute')

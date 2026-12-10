@@ -8,7 +8,7 @@ import {
   type SubmitArgs,
   Unauthorized,
 } from "../app.ts";
-import { skillBundle } from "./helpers.ts";
+import { bundle, connectorManifest, skillBundle } from "./helpers.ts";
 
 const U = "99999999-8888-4777-8666-555555555555";
 const VID = "11111111-2222-4333-8444-555555555555";
@@ -121,6 +121,79 @@ Deno.test("upload: stores bundles/<user>/<sha>.zip and submits the validated man
   assertEquals(log.submit[0].size, zip.length);
   assertEquals(log.submit[0].skipReview, false);
   assertEquals((log.submit[0].manifest as { slug: string }).slug, "my-skill");
+});
+
+const b64 = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
+
+Deno.test("upload: the set-up message header reaches submit, normalised; none is null", async () => {
+  const { call, log } = harness();
+  const msg =
+    "Add the AI service secret in Vault with client id `ai-service`.\r\nThen ask again. ✓";
+  const r = await call("upload", {
+    ...zipReq(),
+    headers: { "content-type": "application/zip", "x-boss-setup-message": b64(`  ${msg}\n`) },
+  });
+  assertEquals(r.status, 200);
+  assertEquals(log.submit[0].setupMessage, msg.replace("\r\n", "\n"));
+  await call("upload", zipReq());
+  assertEquals(log.submit[1].setupMessage, null);
+  await call("upload", {
+    ...zipReq(),
+    headers: { "content-type": "application/zip", "x-boss-setup-message": b64(" \n ") },
+  });
+  assertEquals(log.submit[2].setupMessage, null, "blank is no message");
+});
+
+Deno.test("upload: a bad set-up message is refused before anything is stored", async () => {
+  const { call, log } = harness();
+  const bad = [
+    "not base64!",
+    b64("x".repeat(1001)),
+    b64("bell \u0007 here"),
+    b64("zero\u200Bwidth"),
+    btoa("\xff\xfe"), // not UTF-8
+  ];
+  for (const h of bad) {
+    const r = await call("upload", {
+      ...zipReq(),
+      headers: { "content-type": "application/zip", "x-boss-setup-message": h },
+    });
+    assertEquals(r.status, 400, h);
+    assertEquals((await bodyOf(r)).error, "invalid_setup_message");
+  }
+  assertEquals(log.put, []);
+  assertEquals(log.submit, []);
+  assertEquals(log.precheck, []);
+  const ok = await call("upload", {
+    ...zipReq(),
+    headers: { "content-type": "application/zip", "x-boss-setup-message": b64("x".repeat(1000)) },
+  });
+  assertEquals(ok.status, 200, "1000 characters is the limit");
+});
+
+Deno.test("upload: only skills carry a set-up message", async () => {
+  const { call, log } = harness();
+  const zip = bundle(
+    connectorManifest({ type: "mcp", url: "https://mcp.example.com/x", auth: "none" }),
+  );
+  const r = await call("upload", {
+    ...zipReq(zip),
+    headers: { "content-type": "application/zip", "x-boss-setup-message": b64("Sign in first.") },
+  });
+  assertEquals(r.status, 400);
+  assertEquals((await bodyOf(r)).error, "invalid_setup_message");
+  assertEquals(log.put, []);
+  assertEquals(
+    (await call("upload", zipReq(zip))).status,
+    200,
+    "the same connector without one is fine",
+  );
+});
+
+Deno.test("CORS allows the set-up message header", async () => {
+  const { app } = harness();
+  const r = await app(new Request("http://x/marketplace-bundle/upload", { method: "OPTIONS" }));
+  assert((r.headers.get("access-control-allow-headers") ?? "").includes("x-boss-setup-message"));
 });
 
 Deno.test("upload: skip_review=1 is passed through", async () => {
