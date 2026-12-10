@@ -1,12 +1,13 @@
 /**
  * marketplace-bundle: zip bundles for the marketplace.
- *   POST /marketplace-bundle/upload    raw zip (application/zip), ?skip_review=1  -> precheck, store, marketplace_submit_bundle
+ *   POST /marketplace-bundle/upload    raw zip (application/zip), ?skip_review=1, optional x-boss-setup-message
+ *                                      (base64 UTF-8, skills only)                 -> precheck, store, marketplace_submit_bundle
  *   POST /marketplace-bundle/download  {slug, agent[, auto_install]}                 -> marketplace_install_v2 (or marketplace_auto_install_fetch when auto_install) + signed URL
  *   POST /marketplace-bundle/review    {version_id}                               -> signed URL for the creator or a platform reader
  * Every answer is JSON. Errors are {error, message} with a 4xx/5xx; zip contents and stack traces are never echoed.
  */
 import { validateBundle } from "./zip.ts";
-import { BundleError } from "./manifest.ts";
+import { BundleError, setupMessageFromHeader } from "./manifest.ts";
 
 export const MAX_BYTES = 10 * 1024 * 1024;
 /** Past this an oversized upload is cut off rather than drained. */
@@ -27,6 +28,8 @@ export interface SubmitArgs {
   sha256: string;
   size: number;
   skipReview: boolean;
+  /** The publisher's set-up message for installers, normalised; null when none. */
+  setupMessage: string | null;
 }
 
 /** Everything the function needs from the outside world, so the handler is testable without a stack. */
@@ -65,7 +68,8 @@ export class Unauthorized extends Error {}
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+  "Access-Control-Allow-Headers":
+    "authorization, apikey, content-type, x-client-info, x-boss-setup-message",
 };
 
 function json(status: number, body: unknown): Response {
@@ -100,6 +104,8 @@ const MESSAGES: Record<string, string> = {
   connector_requires_public_https: "Connector hosts must be public https hosts.",
   invalid_connector: "The connector settings are not valid.",
   invalid_theme: "theme.json is not a valid Max theme.",
+  invalid_setup_message:
+    "The set-up message must be plain text of at most 1000 characters, and only skills have one.",
 };
 const message = (code: string) => MESSAGES[code] ?? "The request was refused.";
 
@@ -185,8 +191,13 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
     const bytes = await readCapped(req);
     if (!bytes) return fail(413, "bundle_too_large", message("bundle_too_large"));
     let manifest: unknown;
+    let setupMessage: string | null;
     try {
       manifest = validateBundle(bytes).manifest;
+      setupMessage = setupMessageFromHeader(req.headers.get("x-boss-setup-message"));
+      if (setupMessage !== null && (manifest as { kind?: unknown }).kind !== "skill") {
+        throw new BundleError("invalid_setup_message", "setup message: skills only");
+      }
     } catch (e) {
       if (e instanceof BundleError) return fail(statusFor(e.code), e.code, e.message);
       return fail(400, "invalid_bundle", message("invalid_bundle"));
@@ -207,6 +218,7 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
       sha256: sha,
       size: bytes.length,
       skipReview,
+      setupMessage,
     });
     const refused = refusal(r);
     if (refused && stored === "created") {

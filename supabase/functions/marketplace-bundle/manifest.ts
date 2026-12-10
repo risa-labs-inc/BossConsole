@@ -185,6 +185,41 @@ function checkTool(
   }
 }
 
+/** marketplace_setup_message_ok: up to 1000 characters, no control characters but LF and tab, nothing invisible. */
+export const SETUP_MESSAGE_MAX = 1000;
+// deno-lint-ignore no-control-regex
+const SETUP_CNTRL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+
+/**
+ * The set-up message from the upload's x-boss-setup-message header (base64 of UTF-8), normalised as the database
+ * stores it (CRLF to LF, trimmed, blank is null). Not in boss.json: released Max refuses unknown boss.json keys.
+ */
+export function setupMessageFromHeader(raw: string | null): string | null {
+  if (raw === null || raw.trim() === "") return null;
+  const refuse = (): never => {
+    throw new BundleError(
+      "invalid_setup_message",
+      "setup message: up to 1000 characters of plain text",
+    );
+  };
+  if (raw.length > 8192 || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw.trim())) return refuse();
+  let text: string;
+  try {
+    const bin = atob(raw.trim());
+    text = new TextDecoder("utf-8", { fatal: true }).decode(
+      Uint8Array.from(bin, (c) => c.charCodeAt(0)),
+    );
+  } catch {
+    return refuse();
+  }
+  const norm = text.replace(/\r\n?/g, "\n").replace(/^[ \t\n]+|[ \t\n]+$/g, "");
+  if (norm === "") return null;
+  if (chars(norm) > SETUP_MESSAGE_MAX || SETUP_CNTRL.test(norm) || INVISIBLE.test(norm)) {
+    return refuse();
+  }
+  return norm;
+}
+
 /** Throws BundleError on the first rule broken; returns the manifest and the files it requires. */
 export function validateManifest(raw: unknown): { manifest: Manifest; required: RequiredFile[] } {
   if (!isObj(raw)) return bad("boss.json must be a JSON object");
