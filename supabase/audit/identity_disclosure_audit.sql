@@ -73,7 +73,11 @@ with intentionally_anon as (
     'public.invite_link_preview(text)', 'public.invite_link_admits(text,text)',
     -- Page metadata (20261120120000): the chat server reads Optimist's and Max's page metadata before sign-in.
     -- It returns only what the pages publish in their <head>; no identity.
-    'public.site_page_meta(text)'
+    'public.site_page_meta(text)',
+    -- Stable invite links (20261210120000): fluck-web's /j/<instance>/... redirect looks up the instance's current
+    -- origin with the anon key before anyone signs in. Returns only an ONLINE instance's https origin, which holders of
+    -- its invite links already reach; never a user id, label or email.
+    'public.fluck_web_public_endpoint(text)'
   ]) signature
 ),
 anon_callable as (
