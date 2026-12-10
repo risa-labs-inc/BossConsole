@@ -788,3 +788,126 @@ Deno.test("emailFromJwt reads the claim and tolerates junk", () => {
   assertEquals(emailFromJwt(JWT), "me@risalabs.ai")
   assertEquals(emailFromJwt("not.a.jwt"), "")
 })
+
+// ---- /j/ stable invite links ----
+
+const GTOKEN = "AbC123_-" + "x".repeat(24)
+
+function join(path: string, init: RequestInit = {}, headers: Record<string, string> = {}): Promise<Response> {
+  return Promise.resolve(app.request(`${BASE}/j/${path}`, { ...init, headers: { ...SECURE, ...headers } }))
+}
+
+Deno.test("GET /j/<instance>/g/<token> redirects to the online origin with the anon key, query kept, no-store", withEnv(async () => {
+  const stub = stubFetch(() => json("https://a.trycloudflare.com"))
+  try {
+    const resp = await join(`inst-a/g/${GTOKEN}?ref=x&n=1`)
+    assertEquals(resp.status, 302)
+    assertEquals(resp.headers.get("location"), `https://a.trycloudflare.com/g/${GTOKEN}?ref=x&n=1`)
+    assertEquals(resp.headers.get("cache-control"), "no-store")
+    assertEquals(resp.headers.get("referrer-policy"), "no-referrer")
+    assertEquals(stub.calls.length, 1)
+    assertStringIncludes(stub.calls[0].url, "/rest/v1/rpc/fluck_web_public_endpoint")
+    assertEquals(auth(stub.calls[0]), "Bearer anon-key")
+    assertEquals(JSON.parse(stub.calls[0].init?.body as string), { p_instance_id: "inst-a" })
+  } finally {
+    stub.restore()
+  }
+}))
+
+Deno.test("the /j/ allow-list covers /g/, /b/ and card.png, and works on any host without the alias redirect", withEnv(async () => {
+  const stub = stubFetch(() => json("https://a.trycloudflare.com/"))
+  try {
+    for (const path of [`g/${GTOKEN}`, `g/${GTOKEN}/card.png`, `b/${GTOKEN}`, `b/${GTOKEN}/card.png`]) {
+      const resp = await join(`inst-a/${path}`, {}, { host: "evolvemax.com" })
+      assertEquals(resp.status, 302, path)
+      assertEquals(resp.headers.get("location"), `https://a.trycloudflare.com/${path}`)
+    }
+    const head = await join(`inst-a/g/${GTOKEN}`, { method: "HEAD" }, { host: "fluck.ai" })
+    assertEquals(head.status, 302)
+  } finally {
+    stub.restore()
+  }
+}))
+
+Deno.test("/j/ answers 404 not_found for disallowed paths and bad instance ids, without calling upstream", withEnv(async () => {
+  const stub = stubFetch(() => json("https://a.trycloudflare.com"))
+  try {
+    const bad = [
+      "inst-a",
+      "inst-a/",
+      "inst-a/g",
+      "inst-a/g/short",
+      `inst-a/g/${GTOKEN}/extra`,
+      `inst-a/g/${GTOKEN}/card.jpg`,
+      `inst-a/x/${GTOKEN}`,
+      `inst-a/g/${"a".repeat(65)}`,
+      `inst-a/api/open`,
+      `bad%20id/g/${GTOKEN}`,
+      `${"i".repeat(129)}/g/${GTOKEN}`,
+      `%E0%A4%A/g/${GTOKEN}`,
+    ]
+    for (const path of bad) {
+      const resp = await join(path)
+      assertEquals(resp.status, 404, path)
+      assertEquals(await resp.json(), { error: "not_found" })
+    }
+    assertEquals(stub.calls.length, 0)
+  } finally {
+    stub.restore()
+  }
+}))
+
+Deno.test("/j/ with no online instance shows a plain offline page (200) that echoes nothing from the request", withEnv(async () => {
+  const stub = stubFetch(() => json(null))
+  try {
+    const resp = await join(`inst-a:evil/g/${GTOKEN}?q=%3Cscript%3E`)
+    assertEquals(resp.status, 200)
+    const html = await resp.text()
+    assertStringIncludes(html, "offline right now")
+    assertStringIncludes(html, "try the link again later")
+    assertEquals(html.includes("inst-a"), false)
+    assertEquals(html.includes(GTOKEN), false)
+    assertEquals(html.includes("script%3E"), false)
+    const nonce = /<style nonce="([^"]+)"/.exec(html)?.[1] ?? ""
+    assert(nonce.length > 0)
+    assertStringIncludes(resp.headers.get("content-security-policy") ?? "", `'nonce-${nonce}'`)
+    assertEquals(resp.headers.get("location"), null)
+  } finally {
+    stub.restore()
+  }
+}))
+
+Deno.test("/j/ answers 503 \"couldn't be reached\" when the lookup fails or times out", withEnv(async () => {
+  const failing = stubFetch(() => json({ message: "boom" }, 500))
+  try {
+    const resp = await join(`inst-a/g/${GTOKEN}`)
+    assertEquals(resp.status, 503)
+    assertStringIncludes(await resp.text(), "couldn&#39;t be reached right now")
+  } finally {
+    failing.restore()
+  }
+  const original = deps.fetch
+  deps.fetch = () => Promise.reject(new DOMException("timed out", "TimeoutError"))
+  try {
+    const resp = await join(`inst-a/b/${GTOKEN}`)
+    assertEquals(resp.status, 503)
+    assertStringIncludes(await resp.text(), "couldn&#39;t be reached right now")
+  } finally {
+    deps.fetch = original
+  }
+}))
+
+Deno.test("/j/ ignores a non-origin value from the lookup and rate limits per client", withEnv(async () => {
+  const stub = stubFetch(() => json("javascript:alert(1)"))
+  try {
+    const resp = await join(`inst-a/g/${GTOKEN}`)
+    assertEquals(resp.status, 200)
+    assertEquals(resp.headers.get("location"), null)
+    resetRateLimits()
+    let last = 200
+    for (let i = 0; i < 121; i++) last = (await join(`inst-a/g/${GTOKEN}`)).status
+    assertEquals(last, 429)
+  } finally {
+    stub.restore()
+  }
+}))
