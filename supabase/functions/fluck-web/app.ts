@@ -20,6 +20,9 @@
  *   POST /api/push/subscribe, /api/push/unsubscribe     the owner's browser subscription, as the user
  *   POST /api/push/notify   {ticket, message_id, sealed?} from the Fluck plugin: no cookie; the single-use ticket
  *                           (fluck_web_push_ticket) is the credential, redeemed with the ANON key
+ *   GET  /j/:instance/*     (+HEAD) stable public invite link: 302 to the instance's CURRENT origin
+ *                           (fluck_web_public_endpoint, anon key) for /g/<token>[/card.png] and /b/<token>[/card.png];
+ *                           works on every host (no aliasRedirect); an offline Max gets a plain HTML page
  *   GET  /health
  *
  * Trust model: no service-role key. Every database call carries the caller's own JWT, so
@@ -33,6 +36,7 @@ import { authPublicUrl, LIVE_WINDOW_SECONDS, publicBasePath, publicBaseUrl, publ
 import { assetResponse, htmlResponse, jsonResponse, redirectResponse } from "./utils/responses.ts"
 import { buildApnsPayload, isApnsDevice, isDeadDevice, readApns, sendApns } from "./utils/apns.ts"
 import { b64uDecode, isPushSubscription, readVapid, sendEncryptedWebPush, sendWebPush, sha256Hex, type PushSubscription } from "./utils/webpush.ts"
+import { esc } from "./utils/html.ts"
 import { clientKey, rateLimit } from "./utils/rate-limit.ts"
 import {
   accessCookieName,
@@ -61,6 +65,8 @@ const OTP_LIMIT = 5
 const OTP_WINDOW_SECONDS = 600
 const LIST_LIMIT = 120
 const LIST_WINDOW_SECONDS = 60
+const JOIN_LIMIT = 120
+const JOIN_WINDOW_SECONDS = 60
 const OPEN_LIMIT = 30
 const OPEN_WINDOW_SECONDS = 60
 const PUSH_LIMIT = 30
@@ -83,6 +89,8 @@ const OAUTH_ERROR_RE = /^[a-z_]{1,64}$/
 export const INSTANCE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
 /** fluck_web_mint_ticket returns 32 bytes in unpadded base64url. */
 const TICKET_RE = /^[A-Za-z0-9_-]{43}$/
+/** Invite-link paths the /j/ redirect may forward: group (/g/) and Brainstorm (/b/) links and their card images. */
+const JOIN_PATH_RE = /^\/(?:g|b)\/[A-Za-z0-9_-]{16,64}(?:\/card\.png)?$/
 const MESSAGE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const VAPID_PUBLIC_RE = /^[A-Za-z0-9_-]{87}$/
@@ -533,6 +541,53 @@ app.post("/api/push/notify", async (ctx) => {
   }
   return jsonResponse({ sent, pruned }, 202)
 })
+
+/**
+ * Stable public invite link: <portal>/j/<instance>/g/<token> redirects to the instance's current
+ * origin, which changes on every restart of a quick tunnel. Public and cookie-less on purpose, on any
+ * host (so no aliasRedirect). The lookup uses the anon key and returns only an online instance's origin.
+ */
+app.get("/j/:instance/*", async (ctx) => {
+  const limit = rateLimit(`join:${clientKey(ctx.req.raw.headers)}`, JOIN_LIMIT, JOIN_WINDOW_SECONDS)
+  if (!limit.allowed) return tooMany(limit.retryAfterSeconds)
+  const url = new URL(ctx.req.url)
+  const tail = url.pathname.slice(url.pathname.indexOf("/j/") + 3)
+  const slash = tail.indexOf("/")
+  let instanceId = ""
+  try {
+    instanceId = slash > 0 ? decodeURIComponent(tail.slice(0, slash)) : ""
+  } catch { /* malformed escape: not found */ }
+  const path = slash > 0 ? tail.slice(slash) : ""
+  if (!INSTANCE_ID_RE.test(instanceId) || !JOIN_PATH_RE.test(path)) return jsonResponse({ error: "not_found" }, 404)
+  const cfg = readConfig()
+  if (!cfg.supabaseUrl || !cfg.anonKey) return jsonResponse({ error: "not_configured" }, 503)
+
+  const resp = await rpc(cfg, cfg.anonKey, "fluck_web_public_endpoint", { p_instance_id: instanceId })
+  if (!resp.ok) {
+    await resp.body?.cancel()
+    console.error("public endpoint upstream", resp.status)
+    return joinPage("This Max couldn't be reached right now. Please try the link again in a moment.", 503)
+  }
+  const found = await resp.json().catch(() => undefined)
+  if (found === undefined) return joinPage("This Max couldn't be reached right now. Please try the link again in a moment.", 503)
+  const origin = typeof found === "string" ? httpsOrigin(found) : null
+  if (!origin) return joinPage("This Max is offline right now. Please try the link again later.", 200)
+  url.searchParams.delete("_alias")
+  const search = url.searchParams.size > 0 ? `?${url.searchParams.toString()}` : ""
+  return redirectResponse(`${origin}${path}${search}`, {
+    status: 302,
+    headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
+  })
+})
+
+/** A small static notice for the /j/ link; the message is fixed text and nothing from the request is echoed. */
+function joinPage(message: string, status: number): Response {
+  return htmlResponse((nonce) =>
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
+    `<meta name="robots" content="noindex"><title>Max is offline</title>` +
+    `<style nonce="${esc(nonce)}">body{font:16px/1.5 system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:24px;text-align:center}main{max-width:28rem}</style>` +
+    `</head><body><main><h1>Max is offline</h1><p>${esc(message)}</p></main></body></html>`, { status })
+}
 
 app.notFound(() => jsonResponse({ error: "not_found" }, 404))
 
