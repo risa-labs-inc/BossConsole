@@ -1,4 +1,5 @@
 /** boss-main as agent-github sees it: the caller's identity from their JWT, every decision and write with the service role. */
+import { crypto as stdCrypto } from "@std/crypto";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BUCKET = "agent-engines";
@@ -28,9 +29,15 @@ export interface Db {
   insertBuild(b: BuildInsert): Promise<BuildRow>;
   /** A one-time URL Max PUTs the jar to (no service key leaves the function). */
   signedUploadUrl(path: string): Promise<string>;
-  /** The uploaded object, or null when absent; refuses (DbError 413) past `maxBytes`. */
-  getJar(path: string, maxBytes: number): Promise<Uint8Array | null>;
-  putJar(path: string, jar: Uint8Array): Promise<void>;
+  /**
+   * Streams the object once (never held in memory): its SHA-256 and size, or null when absent; refuses (DbError 413)
+   * past `maxBytes`.
+   */
+  hashJar(path: string, maxBytes: number): Promise<{ sha256: string; size: number } | null>;
+  /** Exactly `length` bytes at `offset` (an HTTP Range read). */
+  readJar(path: string, offset: number, length: number): Promise<Uint8Array>;
+  /** Server-side move within the bucket: no bytes pass through the function. */
+  moveJar(from: string, to: string): Promise<"ok" | "missing" | "exists">;
   removeJar(path: string): Promise<void>;
   signedJarUrl(path: string, seconds: number): Promise<string>;
 }
@@ -115,7 +122,7 @@ export function restDb(env: (k: string) => string): Db {
       if (typeof o.url !== "string") throw new DbError("upload sign", 502);
       return absolute(o.url);
     },
-    async getJar(path, maxBytes) {
+    async hashJar(path, maxBytes) {
       const r = await fetch(`${url}/storage/v1/object/authenticated/${BUCKET}/${path}`, {
         headers: { apikey: service, Authorization: `Bearer ${service}` }, signal: AbortSignal.timeout(120_000), redirect: "error",
       });
@@ -123,25 +130,48 @@ export function restDb(env: (k: string) => string): Db {
       if (!r.ok || !r.body) { await r.body?.cancel(); throw new DbError("jar read", r.status); }
       const declared = Number(r.headers.get("content-length") ?? "0");
       if (declared > maxBytes) { await r.body.cancel(); throw new DbError("jar read", 413); }
-      const parts: Uint8Array[] = [];
+      let size = 0;
+      const counted = r.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, c) {
+          size += chunk.length;
+          if (size > maxBytes) throw new DbError("jar read", 413);
+          c.enqueue(chunk);
+        },
+      }));
+      // @std/crypto digests a stream incrementally (WASM); WebCrypto would need the whole jar in memory.
+      const d = await stdCrypto.subtle.digest("SHA-256", counted as AsyncIterable<BufferSource>);
+      return { sha256: [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join(""), size };
+    },
+    async readJar(path, offset, length) {
+      if (length === 0) return new Uint8Array(0);
+      const r = await fetch(`${url}/storage/v1/object/authenticated/${BUCKET}/${path}`, {
+        headers: { apikey: service, Authorization: `Bearer ${service}`, Range: `bytes=${offset}-${offset + length - 1}` },
+        signal: AbortSignal.timeout(60_000), redirect: "error",
+      });
+      // Only a partial answer: a server that ignored the range would stream the whole jar into memory.
+      if (r.status !== 206 || !r.body) { await r.body?.cancel(); throw new DbError("jar range", r.status); }
+      const out = new Uint8Array(length);
       let n = 0;
       for await (const chunk of r.body) {
+        if (n + chunk.length > length) throw new DbError("jar range", 502);
+        out.set(chunk, n);
         n += chunk.length;
-        if (n > maxBytes) throw new DbError("jar read", 413);
-        parts.push(chunk);
       }
-      const out = new Uint8Array(n);
-      let o = 0;
-      for (const p of parts) { out.set(p, o); o += p.length; }
+      if (n !== length) throw new DbError("jar range", 502);
       return out;
     },
-    async putJar(path, jar) {
-      const r = await fetch(`${url}/storage/v1/object/${BUCKET}/${path}`, {
-        method: "POST", headers: { apikey: service, Authorization: `Bearer ${service}`, "Content-Type": "application/java-archive", "x-upsert": "true" },
-        body: jar as BodyInit, signal: AbortSignal.timeout(120_000),
+    async moveJar(from, to) {
+      const r = await fetch(`${url}/storage/v1/object/move`, {
+        method: "POST", headers: svc, body: JSON.stringify({ bucketId: BUCKET, sourceKey: from, destinationKey: to }), signal: t(),
+        redirect: "error",
       });
-      if (!r.ok) { await r.body?.cancel(); throw new DbError("jar upload", r.status); }
-      await r.body?.cancel();
+      if (r.ok) { await r.body?.cancel(); return "ok"; }
+      // Storage answers 400 with the real status in the body ("404" not_found, "409" Duplicate).
+      const o = await r.json().catch(() => ({})) as { statusCode?: unknown };
+      const s = Number(o.statusCode ?? r.status);
+      if (s === 404) return "missing";
+      if (s === 409) return "exists";
+      throw new DbError("jar move", r.status);
     },
     async removeJar(path) {
       const r = await fetch(`${url}/storage/v1/object/${BUCKET}`, {

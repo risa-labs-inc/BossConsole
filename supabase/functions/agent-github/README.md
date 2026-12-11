@@ -23,7 +23,7 @@ Routes (every call carries the caller's BOSS JWT; decided with `user_has_org_per
 | `/authorize` | agents.evolve or agents.publish | Fresh check before each Max repo operation. Returns the repo only. |
 | `/builds` | agents.view | Repo and imported builds. |
 | `/builds/upload` | agents.publish | One-time upload URL under `<org>/<agent>/incoming/<uuid>.jar` (≤49 MiB: the published adapter wraps the engine and the plugin store stops at 50 MiB). Known SHA-256 returns the existing build. |
-| `/builds/import` | agents.publish | Reads the upload, recomputes SHA-256 (must equal the claim), checks the jar is a Max engine whose packed source is the claimed commit and whose adapter template enforces pins (`repo-engine-pin-v1`), stores it at `<org>/<agent>/<sha256>.jar`, deletes the incoming object. |
+| `/builds/import` | agents.publish | Moves the upload to `<org>/<agent>/checking/<uuid>.jar` (only this function writes there), streams it once to recompute SHA-256 (must equal the claim), reads only the zip central directory and three entries with HTTP Range requests to check the jar is a Max engine whose packed source is the claimed commit and whose adapter template enforces pins (`repo-engine-pin-v1`), then moves it to `<org>/<agent>/<sha256>.jar`. The jar is never held in the worker's memory (a 40 MB engine exceeded the edge memory cap, 546 WORKER_RESOURCE_LIMIT). |
 | `/builds/url` | agents.publish | Short-lived download URL for the console's publish. |
 
 Safety that remains: the console bundles the exact stored bytes into the adapter with their SHA-256

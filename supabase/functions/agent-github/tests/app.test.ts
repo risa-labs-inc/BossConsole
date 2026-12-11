@@ -1,9 +1,9 @@
-import { assert, assertEquals, assertThrows } from "@std/assert";
-import { strToU8, unzipSync, zipSync } from "fflate";
+import { assert, assertEquals, assertRejects } from "@std/assert";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { createApp } from "../app.ts";
 import type { BuildInsert, BuildRow, Db, RepoRow } from "../db.ts";
 import { DbError } from "../db.ts";
-import { checkEngineJar, EngineCheckError, sha256Hex } from "../engine.ts";
+import { bytesSource, checkEngineJar, EngineCheckError, sha256Hex } from "../engine.ts";
 
 const ORG = "0a000000-0000-4000-8000-000000000001";
 const AGENT = "0b000000-0000-4000-8000-000000000002";
@@ -49,6 +49,8 @@ function world() {
     objects: new Map<string, Uint8Array>(),
     removed: [] as string[],
     signed: [] as string[],
+    ranges: [] as number[],
+    moves: [] as string[],
   };
   const db: Db = {
     user: (jwt) => Promise.resolve(jwt.startsWith("jwt-") ? jwt.slice(4) : null),
@@ -76,12 +78,27 @@ function world() {
       state.signed.push(p);
       return Promise.resolve(`https://sb.test/storage/v1/object/upload/sign/agent-engines/${p}?token=t`);
     },
-    getJar: (p, max) => {
+    hashJar: async (p, max) => {
       const j = state.objects.get(p);
-      if (j && j.length > max) return Promise.reject(new DbError("jar read", 413));
-      return Promise.resolve(j ?? null);
+      if (!j) return null;
+      if (j.length > max) throw new DbError("jar read", 413);
+      return { sha256: await sha256Hex(j), size: j.length };
     },
-    putJar: (p, j) => { state.objects.set(p, j); return Promise.resolve(); },
+    readJar: (p, offset, length) => {
+      const j = state.objects.get(p);
+      state.ranges.push(length);
+      if (!j || offset + length > j.length) return Promise.reject(new DbError("jar range", 416));
+      return Promise.resolve(j.slice(offset, offset + length));
+    },
+    moveJar: (from, to) => {
+      const j = state.objects.get(from);
+      if (!j) return Promise.resolve("missing" as const);
+      if (state.objects.has(to)) return Promise.resolve("exists" as const);
+      state.objects.delete(from);
+      state.objects.set(to, j);
+      state.moves.push(to);
+      return Promise.resolve("ok" as const);
+    },
     removeJar: (p) => { state.objects.delete(p); state.removed.push(p); return Promise.resolve(); },
     signedJarUrl: (p) => Promise.resolve(`https://sb.test/storage/v1/object/sign/agent-engines/${p}?token=t`),
   };
@@ -292,18 +309,86 @@ Deno.test("builds: viewers list the repo and imported builds but cannot fetch ja
   assertEquals((await w.post("/builds/url", { build_id: (r.body.imported as BuildRow[])[0].id }, VIEWER)).status, 403);
 });
 
-Deno.test("engine jar checks", () => {
-  assertEquals(checkEngineJar(engineJar(), SHA).version, "1.2.33");
-  assertThrows(() => checkEngineJar(engineJar(SHA, "ai.rever.boss.plugin.dynamic.agent.x"), SHA), EngineCheckError, "not a Max engine");
-  assertThrows(() => checkEngineJar(engineJar(SHA, undefined, false), SHA), EngineCheckError, "adapter template");
-  assertThrows(() => checkEngineJar(strToU8("nope"), SHA), EngineCheckError);
+const check = (jar: Uint8Array, commit = SHA) => checkEngineJar(bytesSource(jar), commit);
+
+Deno.test("engine jar checks", async () => {
+  assertEquals((await check(engineJar())).version, "1.2.33");
+  await assertRejects(() => check(engineJar(SHA, "ai.rever.boss.plugin.dynamic.agent.x")), EngineCheckError, "not a Max engine");
+  await assertRejects(() => check(engineJar(SHA, undefined, false)), EngineCheckError, "adapter template");
+  await assertRejects(() => check(strToU8("nope")), EngineCheckError, "not a jar");
+  await assertRejects(() => check(new Uint8Array(0)), EngineCheckError, "not a jar");
+  await assertRejects(() => check(engineJar(OTHER_SHA)), EngineCheckError, "claimed commit");
 });
 
-Deno.test("old engine adapters without pin enforcement cannot be imported", () => {
+Deno.test("old engine adapters without pin enforcement cannot be imported", async () => {
   const files = unzipSync(engineJar());
   files["META-INF/agent-adapter-template.jar"] = zipSync({
     "META-INF/max-agent-capabilities.json": strToU8(JSON.stringify({ capabilities: [] })),
   });
-  const e = assertThrows(() => checkEngineJar(zipSync(files), SHA), EngineCheckError);
-  assert(e.message.includes("newer Max"));
+  await assertRejects(() => check(zipSync(files)), EngineCheckError, "newer Max");
+});
+
+Deno.test("jar checks: missing or oversized manifest, stored entries, no source", async () => {
+  const files = unzipSync(engineJar());
+  const without = (name: string) => Object.fromEntries(Object.entries(files).filter(([k]) => k !== name));
+  await assertRejects(() => check(zipSync(without("META-INF/boss-plugin/plugin.json"))), EngineCheckError, "no plugin.json");
+  await assertRejects(() => check(zipSync(without("META-INF/max-source.properties"))), EngineCheckError, "does not carry its source");
+  const padded = { ...files, "META-INF/boss-plugin/plugin.json": strToU8(" ".repeat(70 * 1024) + strFromU8(files["META-INF/boss-plugin/plugin.json"])) };
+  await assertRejects(() => check(zipSync(padded)), EngineCheckError, "no plugin.json");
+  await assertRejects(() => check(zipSync({ ...files, "META-INF/boss-plugin/plugin.json": strToU8("{nope") })), EngineCheckError, "not JSON");
+  // Stored (level 0) entries, other entries around them and a comment are read the same way.
+  const noise: Record<string, Uint8Array> = {};
+  for (let i = 0; i < 500; i++) noise[`com/x/C${i}.class`] = strToU8(`class ${i}`.repeat(20));
+  assertEquals((await checkEngineJar(bytesSource(zipSync({ ...noise, ...files }, { level: 0, comment: "built by gradle" })), SHA)).commit, SHA);
+});
+
+Deno.test("jar checks: duplicate names, lying sizes and a truncated directory are refused", async () => {
+  const jar = engineJar();
+  // Rename another entry to plugin.json in the central directory only: the name now appears twice there.
+  const twice = zipSync({ ...unzipSync(jar), "META-INF/boss-plugin/plugin.jsoX": strToU8("{}") });
+  const cd = new TextDecoder("latin1").decode(twice).lastIndexOf("META-INF/boss-plugin/plugin.jsoX");
+  twice[cd + "META-INF/boss-plugin/plugin.jso".length] = "n".charCodeAt(0);
+  await assertRejects(() => check(twice), EngineCheckError, "not a jar");
+  // An entry that inflates past the size its directory record declares (a bomb) is refused without growing.
+  const bomb = zipSync({ ...unzipSync(jar), "META-INF/max-source.properties": strToU8(`commit=${SHA}\n` + "x".repeat(60 * 1024)) });
+  const text = new TextDecoder("latin1").decode(bomb);
+  const rec = text.lastIndexOf("PK\x01\x02", text.lastIndexOf("META-INF/max-source.properties"));
+  new DataView(bomb.buffer, bomb.byteOffset).setUint32(rec + 24, 100, true);
+  await assertRejects(() => check(bomb), EngineCheckError, "not a jar");
+  await assertRejects(() => check(jar.slice(0, jar.length - 30)), EngineCheckError, "not a jar");
+  await assertRejects(() => check(jar.slice(jar.length - 200)), EngineCheckError, "not a jar");
+});
+
+Deno.test("import reads only the directory and three entries, never the whole jar", async () => {
+  const w = world();
+  await w.link();
+  const noise: Record<string, Uint8Array> = {};
+  for (let i = 0; i < 64; i++) noise[`blob${i}.bin`] = crypto.getRandomValues(new Uint8Array(64 * 1024));
+  const jar = zipSync({ ...noise, ...unzipSync(engineJar()) }, { level: 0 });
+  assert(jar.length > 4 * 1024 * 1024);
+  const { imported } = await w.upload(jar);
+  assertEquals(imported?.status, 201);
+  const read = w.state.ranges.reduce((a, b) => a + b, 0);
+  assert(read < 200 * 1024, `read ${read} bytes`);
+  // The checked object is the one stored: moved, never re-uploaded.
+  assertEquals(w.state.moves, [`${ORG}/${AGENT}/checking/${UPLOAD}.jar`, (imported!.body.build as BuildRow).storage_path]);
+  assertEquals([...w.state.objects.keys()], [(imported!.body.build as BuildRow).storage_path]);
+});
+
+Deno.test("import: a stored object left by an interrupted import is reused; a busy upload id is refused", async () => {
+  const w = world();
+  await w.link();
+  const jar = engineJar();
+  const sha = await sha256Hex(jar);
+  w.state.objects.set(`${ORG}/${AGENT}/${sha}.jar`, jar);
+  const { imported } = await w.upload(jar);
+  assertEquals(imported?.status, 201);
+  assertEquals([...w.state.objects.keys()], [`${ORG}/${AGENT}/${sha}.jar`]);
+  const w2 = world();
+  await w2.link();
+  await w2.post("/builds/upload", { agent_id: AGENT, sha256: sha, size: jar.length });
+  w2.state.objects.set(`${ORG}/${AGENT}/incoming/${UPLOAD}.jar`, jar);
+  w2.state.objects.set(`${ORG}/${AGENT}/checking/${UPLOAD}.jar`, jar);
+  const r = await w2.post("/builds/import", { agent_id: AGENT, upload_id: UPLOAD, commit: SHA, sha256: sha });
+  assertEquals(r.body.error, "upload_in_progress");
 });
