@@ -161,6 +161,14 @@ Deno.test("bad app.json is refused", async () => {
   assertEquals(await code(await sampleVariant({ "META-INF/max-app/app.json": null })), "max_app_app_json_invalid")
 })
 
+Deno.test("the groups permission is accepted (and recorded for review); unknown ones still are not", async () => {
+  const jar = await sampleVariant({ "META-INF/max-app/app.json": appJson({ permissions: ["groups", "store", "groups"] }) })
+  const meta = await checkMaxAppJar(jar, ID)
+  assertEquals(meta.app.permissions, ["groups", "store"])
+  assertEquals(validateAppJson(JSON.stringify({ schema: 1, id: "group-chats", name: "Groups", permissions: ["groups"] })).permissions, ["groups"])
+  assertEquals(await code(await sampleVariant({ "META-INF/max-app/app.json": appJson({ permissions: ["groups.admin"] }) })), "max_app_app_json_invalid")
+})
+
 Deno.test("app.json's first raw \"id\" must be its id (Max finds it with a regex)", () => {
   const sneaky = `{"x":{"id":"other"},"schema":1,"id":"habits","name":"Habits"}`
   try {

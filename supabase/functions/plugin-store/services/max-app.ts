@@ -55,7 +55,8 @@ export const MAX_ICON_PNG = 64 * 1024
 const APP_PREFIX = "META-INF/max-app/"
 const APP_ID = /^[a-z][a-z0-9-]{1,39}$/
 const APP_ENTRY = /^[A-Za-z0-9_-]{1,64}\.html$/
-const APP_PERMISSIONS = new Set(["store", "ask"])
+/** MaxApps AppPermissions.ALL: store, ask, and groups (the owner's group chats through window.max.groups, boss-plugin-max). */
+const APP_PERMISSIONS = new Set(["store", "ask", "groups"])
 /** MaxApps.ICONS: the built-in icon names an app may use instead of a file. */
 const APP_ICONS = new Set([
   "app", "folder-tree", "video", "terminal", "monitor-check", "notebook-pen", "notebook", "file-text", "heart-pulse",
@@ -627,7 +628,7 @@ export function validateAppJson(text: string): AppJson {
   if ("permissions" in m && m.permissions !== null) {
     const p = m.permissions
     if (!Array.isArray(p) || p.some((x) => typeof x !== "string")) bad("permissions must be a list of names.")
-    for (const x of p as string[]) if (!APP_PERMISSIONS.has(x)) bad("permissions may only be store and ask.")
+    for (const x of p as string[]) if (!APP_PERMISSIONS.has(x)) bad("permissions may only be store, ask and groups.")
     permissions = [...new Set(p as string[])]
   }
 
