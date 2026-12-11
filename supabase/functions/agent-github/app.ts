@@ -1,5 +1,5 @@
 import { type Db, DbError, restDb } from "./db.ts";
-import { checkEngineJar, EngineCheckError, MAX_ENGINE_BYTES, sha256Hex } from "./engine.ts";
+import { checkEngineJar, EngineCheckError, MAX_ENGINE_BYTES } from "./engine.ts";
 
 /**
  * agent-github: agent engine repos and their builds (design: optimist docs/custom-max-agents.md).
@@ -162,25 +162,32 @@ export function createApp(options: AppOptions = {}) {
       const done = await db.buildBySha(a.id, claimed);
       if (done) return json(200, { build: done, imported: false });
       const path = incoming(a.org_id, a.id, id);
-      const jar = await db.getJar(path, MAX_ENGINE_BYTES) ?? fail(404, "upload_missing");
+      // The jar is never held in memory (a 40 MB engine broke the worker's memory cap). It is first moved where only
+      // this function writes, so the bytes hashed, the entries checked and the bytes stored are the same object.
+      const checking = `${a.org_id}/${a.id}/checking/${id}.jar`;
+      const moved = await db.moveJar(path, checking);
+      if (moved === "missing") return fail(404, "upload_missing");
+      if (moved === "exists") return fail(409, "upload_in_progress");
       try {
-        const sha = await sha256Hex(jar);
-        if (sha !== claimed) return json(422, { error: "checksum_mismatch" });
+        const h = await db.hashJar(checking, MAX_ENGINE_BYTES) ?? fail(404, "upload_missing");
+        if (h.sha256 !== claimed) return json(422, { error: "checksum_mismatch" });
         let facts;
         try {
-          facts = checkEngineJar(jar, commit);
+          facts = await checkEngineJar({ size: h.size, read: (offset, length) => db.readJar(checking, offset, length) }, commit);
         } catch (e) {
           if (e instanceof EngineCheckError) return json(422, { error: "engine_check_failed", detail: e.message });
           throw e;
         }
-        const final = `${a.org_id}/${a.id}/${sha}.jar`;
-        await db.putJar(final, jar);
+        const final = `${a.org_id}/${a.id}/${h.sha256}.jar`;
+        // Only this function writes final paths, and only after these checks: one already there holds these same bytes.
+        if (await db.moveJar(checking, final) === "missing") fail(404, "upload_missing");
         const build = await db.insertBuild({
           agent_id: a.id, org_id: a.org_id, repo: `${r.repo_owner}/${r.repo_name}`, commit_sha: commit, source: "max",
-          engine_version: facts.version, message, jar_sha256: sha, jar_size: jar.length, storage_path: final, imported_by: user,
+          engine_version: facts.version, message, jar_sha256: h.sha256, jar_size: h.size, storage_path: final, imported_by: user,
         });
         return json(201, { build, imported: true });
       } finally {
+        await db.removeJar(checking);
         await db.removeJar(path);
       }
     },
