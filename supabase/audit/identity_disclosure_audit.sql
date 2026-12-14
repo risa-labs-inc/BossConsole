@@ -77,7 +77,11 @@ with intentionally_anon as (
     -- Stable invite links (20261210120000): fluck-web's /j/<instance>/... redirect looks up the instance's current
     -- origin with the anon key before anyone signs in. Returns only an ONLINE instance's https origin, which holders of
     -- its invite links already reach; never a user id, label or email.
-    'public.fluck_web_public_endpoint(text)'
+    'public.fluck_web_public_endpoint(text)',
+    -- Share-link registry (20261214120000): the gateway renders a link's landing page with the anon key before
+    -- sign-in. Takes a token sha256 (the 128+ bit token is the credential) and returns only state and kind, plus for
+    -- an open link the owner-chosen title, the inviter's first name, the instance and the expiry; never a user id or email.
+    'public.share_link_preview(text)'
   ]) signature
 ),
 anon_callable as (
