@@ -1,7 +1,7 @@
 -- pgTAP tests for 20261214120000_share_link_registry: register/update/preview/admit/admitted RPCs, grants, caps, audit.
 -- Run with: supabase test db
 begin;
-select plan(80);
+select plan(84);
 
 -- o1 owner (has a name), o2 another owner, o3 rate-limited owner; v1..v6 visitors:
 -- v4 has a revoked A2A link with o1, v5 a pending request to o1, v6 a declined one from o1.
@@ -22,6 +22,13 @@ insert into public.fluck_peer_links (requester_id, recipient_id, status, respond
     (pg_temp.u('a1'), pg_temp.u('b4'), 'revoked', now()),
     (pg_temp.u('b5'), pg_temp.u('a1'), 'pending', null),
     (pg_temp.u('a1'), pg_temp.u('b6'), 'declined', now());
+
+-- The owners' pods: share links may only route to the caller's own fluck_web_instances.
+insert into public.fluck_web_instances (user_id, instance_id, label, agent_name, endpoint_url) values
+    (pg_temp.u('a1'), 'aaaa-max', 'Pod', 'Max', 'https://aaaa.share-sl.test'),
+    (pg_temp.u('a1'), 'aaaa2-max', 'Pod 2', 'Max', 'https://aaaa2.share-sl.test'),
+    (pg_temp.u('a2'), 'bbbb-max', 'Pod', 'Max', 'https://bbbb.share-sl.test'),
+    (pg_temp.u('a3'), 'cccc-max', 'Pod', 'Max', 'https://cccc.share-sl.test');
 
 create temp table hs (k text primary key, h text) on commit drop;
 insert into hs select k, encode(extensions.digest('share-sl-token-' || k, 'sha256'), 'hex')
@@ -122,6 +129,18 @@ reset role;
 select is((select row(char_length(title), instance_id, max_uses, owner_id = pg_temp.u('a1'))::text
            from public.share_links where token_hash = pg_temp.h('g1')),
     '(120,aaaa2-max,2,t)', 're-register refreshes instance and cap, cuts the title to 120');
+
+select pg_temp.as_user('a1');
+set local role authenticated;
+select is(public.share_link_register(pg_temp.h('unknown'), 'group', 'zzzz-max', 't'),
+    '{"ok":false,"error":"instance_unknown"}'::jsonb, 'an unknown instance is refused');
+select is(public.share_link_register(pg_temp.h('unknown'), 'group', 'bbbb-max', 't'),
+    '{"ok":false,"error":"instance_unknown"}'::jsonb, 'another user''s instance is refused');
+select is(public.share_link_register(pg_temp.h('g1'), 'group', 'bbbb-max', 'Moved', '2099-01-01T00:00:00Z', 2),
+    '{"ok":false,"error":"instance_unknown"}'::jsonb, 'a refresh to another user''s instance is refused');
+reset role;
+select is((select row(instance_id, char_length(title))::text from public.share_links where token_hash = pg_temp.h('g1')),
+    '(aaaa2-max,120)', 'the refused refresh changed nothing');
 
 select pg_temp.as_user('a1');
 set local role authenticated;

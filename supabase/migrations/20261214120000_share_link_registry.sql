@@ -136,6 +136,11 @@ BEGIN
        OR (p_max_uses IS NOT NULL AND (p_max_uses < 1 OR p_max_uses > 100000)) THEN
         RETURN pg_catalog.jsonb_build_object('ok', false, 'error', 'invalid');
     END IF;
+    -- The instance must be one of the caller's own (heartbeated by their pod; rows are kept while a pod sleeps), so a
+    -- link only ever routes to its owner's pod. Checked on insert and on refresh alike, before the token is looked up.
+    IF NOT EXISTS (SELECT 1 FROM public.fluck_web_instances w WHERE w.user_id = v_uid AND w.instance_id = p_instance_id) THEN
+        RETURN pg_catalog.jsonb_build_object('ok', false, 'error', 'instance_unknown');
+    END IF;
 
     -- One registration at a time per owner, so both caps below are exact.
     PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('share_link_register:' || v_uid::text, 0));
@@ -176,8 +181,8 @@ END;
 $$;
 COMMENT ON FUNCTION public.share_link_register(text, text, text, text, timestamptz, int) IS
     'Share-link registry: the caller registers (or refreshes) one of their own links by token sha256. Routing index '
-    'only, never content. Refuses token_taken, revoked, invalid and rate_limited (500 active links, 200 registrations '
-    'an hour per owner).';
+    'only, never content. The instance must be one of the caller''s fluck_web_instances. Refuses invalid, '
+    'instance_unknown, token_taken, revoked and rate_limited (500 active links, 200 registrations an hour per owner).';
 
 -- Edit or revoke one of the caller's links. A revoke is final.
 CREATE OR REPLACE FUNCTION public.share_link_update(p_token_hash text, p_title text DEFAULT NULL,
