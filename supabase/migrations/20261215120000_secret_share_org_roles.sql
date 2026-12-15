@@ -38,8 +38,8 @@
 --     Prod had 0 organisation shares on 2026-12-15, so nothing existing breaks.
 --
 -- The share_secret body is the prod definition read back with
--- pg_get_functiondef on 2026-12-15 (identical to 20260809000000); only the two
--- gates marked CHANGED differ.
+-- pg_get_functiondef on 2026-12-15 (identical to 20260809000000); only the
+-- gates marked CHANGED differ (role, organisation, and sharing with yourself).
 -- ============================================================================
 
 
@@ -183,6 +183,13 @@ BEGIN
     END IF;
 
     IF p_target_user_id IS NOT NULL THEN
+        -- CHANGED (20261215120000): sharing with yourself wrote a row that did nothing.
+        -- The pickers hide the caller; this keeps any other caller from doing it too.
+        IF p_target_user_id = auth.uid() THEN
+            RETURN jsonb_build_object('success', false, 'error',
+                'You already have this secret: share it with someone else.');
+        END IF;
+
         SELECT u.email INTO v_target_email FROM auth.users u WHERE u.id = p_target_user_id;
         IF v_target_email IS NULL THEN
             RETURN jsonb_build_object('success', false, 'error', 'User not found');

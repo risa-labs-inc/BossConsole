@@ -8,7 +8,7 @@
 -- just the RPC's message. Everything rolls back.
 
 begin;
-select plan(22);
+select plan(27);
 
 select vault.create_secret(
     'cGd0YXAtdGVzdC1rZXktMzItYnl0ZXMtYWVzLW9r',
@@ -23,7 +23,8 @@ insert into auth.users (id, email, email_confirmed_at) values
     ('70000000-0000-0000-0000-000000000001', 'shareowner@pgtap.test',    now()),
     ('70000000-0000-0000-0000-000000000002', 'sharemember@pgtap.test',   now()),
     ('70000000-0000-0000-0000-000000000003', 'shareteammate@pgtap.test', now()),
-    ('70000000-0000-0000-0000-000000000004', 'shareoutsider@pgtap.test', now());
+    ('70000000-0000-0000-0000-000000000004', 'shareoutsider@pgtap.test', now()),
+    ('70000000-0000-0000-0000-000000000005', 'sharenewcomer@pgtap.test', now());
 
 select public.create_organisation_internal(
     p_slug=>'pgtshare', p_name=>'PGTap Share',
@@ -142,6 +143,17 @@ select alike(
     '%secret.share.role%',
     'an unknown role id hits the permission check first (no role-existence oracle)');
 
+-- Sharing with yourself (live test 2026-12-15: it wrote a row that did nothing).
+select is(
+    (public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+                         p_target_user_id => '70000000-0000-0000-0000-000000000002') ->> 'success')::boolean,
+    false, 'sharing a secret with yourself is refused');
+select is(
+    (select count(*)::int from public.secret_shares
+     where secret_id=(select v from t_s where k='secret')
+       and shared_with_user_id='70000000-0000-0000-0000-000000000002'), 0,
+    'and no self-share row was written');
+
 -- share_secret with organisations.
 select is(
     (public.share_secret(p_secret_id => (select v from t_s where k='secret'),
@@ -173,6 +185,34 @@ select is(
     (select count(*)::int from public.get_user_secrets_with_shared(50,0)
      where id=(select v from t_s where k='secret')), 0,
     'an outsider does not see it');
+
+-- Membership changes follow the role (live test 2026-12-15): someone who joins later gets
+-- the secret through the organisation role; someone removed from the organisation loses it.
+reset role;
+insert into public.organisation_members (org_id, user_id, status, joined_at, join_source)
+values ((select v from t_s where k='org'), '70000000-0000-0000-0000-000000000005', 'active', now(), 'admin');
+select public.assign_org_member_role_internal((select v from t_s where k='org'), '70000000-0000-0000-0000-000000000005');
+select set_config('request.jwt.claims',
+    '{"sub":"70000000-0000-0000-0000-000000000005","role":"authenticated"}', true);
+select is(
+    (select count(*)::int from public.get_user_secrets_with_shared(50,0)
+     where id=(select v from t_s where k='secret')), 1,
+    'a member who joins after the share gets it through the organisation role');
+
+select set_config('request.jwt.claims',
+    '{"sub":"70000000-0000-0000-0000-000000000001","role":"authenticated"}', true);
+select is(
+    (public.remove_organisation_member((select v from t_s where k='org'),
+        '70000000-0000-0000-0000-000000000003') ->> 'success')::boolean,
+    true, 'fixture: the owner removes the teammate from the organisation');
+select set_config('request.jwt.claims',
+    '{"sub":"70000000-0000-0000-0000-000000000003","role":"authenticated"}', true);
+select is(
+    (select count(*)::int from public.get_user_secrets_with_shared(50,0)
+     where id=(select v from t_s where k='secret')), 0,
+    'a removed member loses the role-shared secret');
+select set_config('request.jwt.claims',
+    '{"sub":"70000000-0000-0000-0000-000000000004","role":"authenticated"}', true);
 
 -- ===========================================================================
 -- Admins are unchanged
