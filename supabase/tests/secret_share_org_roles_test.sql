@@ -1,0 +1,189 @@
+-- pgTAP tests for 20261215120000_secret_share_org_roles.sql.
+-- Run with: supabase test db
+--
+-- A plain member of a vetted organisation can now share a secret with one of
+-- that organisation's roles, and can find their teammates to share with. Global
+-- roles, other organisations' roles and the catch-all system organisation stay
+-- behind secret.share.role. Share assertions check the secret_shares TABLE, not
+-- just the RPC's message. Everything rolls back.
+
+begin;
+select plan(22);
+
+select vault.create_secret(
+    'cGd0YXAtdGVzdC1rZXktMzItYnl0ZXMtYWVzLW9r',
+    'master_encryption_key',
+    'pgTAP test key (transaction-local)');
+
+-- ---------------------------------------------------------------------------
+-- Fixtures: org "pgtshare" (invite-only = vetted) with an owner, a member and a
+-- teammate; an outsider in their own vetted org; an open org everyone can join.
+-- ---------------------------------------------------------------------------
+insert into auth.users (id, email, email_confirmed_at) values
+    ('70000000-0000-0000-0000-000000000001', 'shareowner@pgtap.test',    now()),
+    ('70000000-0000-0000-0000-000000000002', 'sharemember@pgtap.test',   now()),
+    ('70000000-0000-0000-0000-000000000003', 'shareteammate@pgtap.test', now()),
+    ('70000000-0000-0000-0000-000000000004', 'shareoutsider@pgtap.test', now());
+
+select public.create_organisation_internal(
+    p_slug=>'pgtshare', p_name=>'PGTap Share',
+    p_owner_id=>'70000000-0000-0000-0000-000000000001',
+    p_visibility=>'private', p_join_policy=>'invite_only');
+select public.create_organisation_internal(
+    p_slug=>'pgtother', p_name=>'PGTap Other',
+    p_owner_id=>'70000000-0000-0000-0000-000000000004',
+    p_visibility=>'private', p_join_policy=>'invite_only');
+select public.create_organisation_internal(
+    p_slug=>'pgtopen', p_name=>'PGTap Open',
+    p_owner_id=>'70000000-0000-0000-0000-000000000004',
+    p_visibility=>'public', p_join_policy=>'open');
+
+create temporary table t_s (k text primary key, v uuid);
+insert into t_s select 'org',   id from public.organisations where slug='pgtshare';
+insert into t_s select 'other', id from public.organisations where slug='pgtother';
+insert into t_s select 'open',  id from public.organisations where slug='pgtopen';
+insert into t_s select 'role_org_user', role_id from public.organisation_roles
+    where org_id=(select v from t_s where k='org') and kind='user';
+insert into t_s select 'role_other_user', role_id from public.organisation_roles
+    where org_id=(select v from t_s where k='other') and kind='user';
+insert into t_s select 'role_global_user', id from public.roles where name='user';
+
+-- Member and teammate join pgtshare and hold its member role; the member also
+-- joins the open org (anyone can).
+insert into public.organisation_members (org_id, user_id, status, joined_at, join_source)
+select (select v from t_s where k='org'), u, 'active', now(), 'admin'
+from unnest(array['70000000-0000-0000-0000-000000000002'::uuid,
+                  '70000000-0000-0000-0000-000000000003'::uuid]) u
+on conflict do nothing;
+insert into public.organisation_members (org_id, user_id, status, joined_at, join_source)
+values ((select v from t_s where k='open'), '70000000-0000-0000-0000-000000000002', 'active', now(), 'admin')
+on conflict do nothing;
+insert into public.user_roles (user_id, role_id)
+select u, (select v from t_s where k='role_org_user')
+from unnest(array['70000000-0000-0000-0000-000000000002'::uuid,
+                  '70000000-0000-0000-0000-000000000003'::uuid]) u
+on conflict do nothing;
+
+select isnt((select v from t_s where k='role_org_user'), NULL, 'fixture: pgtshare has a member role');
+
+-- ===========================================================================
+-- Act as the plain member
+-- ===========================================================================
+select set_config('request.jwt.claims',
+    '{"sub":"70000000-0000-0000-0000-000000000002","role":"authenticated"}', true);
+
+select is(public.authorize('secret.share.role'), false, 'the member does not hold secret.share.role');
+
+insert into t_s select 'secret',
+    (public.create_secret('team.example.com','member','pw-team') ->> 'secret_id')::uuid;
+
+-- The user picker: users_with_roles shows a plain user only themselves (the bug);
+-- list_shareable_recipients finds the teammate.
+-- The suite runs as postgres, which bypasses RLS; the view is security_invoker,
+-- so take the client's role for this one read.
+set local role authenticated;
+select is((select count(*)::int from public.users_with_roles
+           where email ilike '%shareteammate%'), 0,
+    'BUG PIN: users_with_roles hides teammates from a plain user');
+reset role;
+select ok(
+    (public.list_shareable_recipients('shareteammate', 10) -> 'data') @>
+        '[{"email":"shareteammate@pgtap.test"}]'::jsonb,
+    'list_shareable_recipients finds a teammate by email for a plain user');
+select is(
+    jsonb_array_length(public.list_shareable_recipients('shareoutsider', 10) -> 'data'), 0,
+    'list_shareable_recipients does not reveal someone outside the caller''s organisations');
+
+-- The role picker.
+select is((public.list_shareable_secret_roles() ->> 'all_roles')::boolean, false,
+    'list_shareable_secret_roles: a plain member does not get every role');
+select ok(
+    (public.list_shareable_secret_roles() -> 'data') @>
+        jsonb_build_array(jsonb_build_object('id', (select v from t_s where k='role_org_user'),
+                                             'org_name', 'PGTap Share')),
+    'list_shareable_secret_roles offers the member''s own organisation role, labelled with the org');
+select ok(
+    not ((public.list_shareable_secret_roles() -> 'data') @>
+        jsonb_build_array(jsonb_build_object('id', (select v from t_s where k='role_global_user')))),
+    'list_shareable_secret_roles does not offer the global user role');
+select ok(
+    not ((public.list_shareable_secret_roles() -> 'data') @>
+        jsonb_build_array(jsonb_build_object('id', (select v from t_s where k='role_other_user')))),
+    'list_shareable_secret_roles does not offer another organisation''s role');
+
+-- share_secret with roles.
+select is(
+    (public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+                         p_target_role_id => (select v from t_s where k='role_org_user')) ->> 'success')::boolean,
+    true, 'a plain member CAN share their secret with their organisation''s role');
+select is(
+    (select count(*)::int from public.secret_shares
+     where secret_id=(select v from t_s where k='secret')
+       and shared_with_role_id=(select v from t_s where k='role_org_user')), 1,
+    'and the organisation role share row exists');
+
+select is(
+    (public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+                         p_target_role_id => (select v from t_s where k='role_global_user')) ->> 'success')::boolean,
+    false, 'a plain member still CANNOT share with a global role');
+select is(
+    (public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+                         p_target_role_id => (select v from t_s where k='role_other_user')) ->> 'success')::boolean,
+    false, 'a plain member CANNOT share with another organisation''s role');
+select is(
+    (select count(*)::int from public.secret_shares
+     where secret_id=(select v from t_s where k='secret')
+       and shared_with_role_id in ((select v from t_s where k='role_global_user'),
+                                   (select v from t_s where k='role_other_user'))), 0,
+    'and neither refused role share wrote a row');
+select alike(
+    public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+                        p_target_role_id => '00000000-0000-0000-0000-0000000000ff') ->> 'error',
+    '%secret.share.role%',
+    'an unknown role id hits the permission check first (no role-existence oracle)');
+
+-- share_secret with organisations.
+select is(
+    (public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+                         p_target_org_id => (select v from t_s where k='org')) ->> 'success')::boolean,
+    true, 'a member can still share with their vetted organisation');
+select is(
+    (public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+                         p_target_org_id => (select v from t_s where k='open')) ->> 'success')::boolean,
+    false, 'TIGHTENED: a member cannot share with an open-join organisation (anyone can join it)');
+select is(
+    (select count(*)::int from public.secret_shares
+     where secret_id=(select v from t_s where k='secret')
+       and shared_with_org_id=(select v from t_s where k='open')), 0,
+    'and no open-org share row was written');
+
+-- ===========================================================================
+-- Recipients
+-- ===========================================================================
+select set_config('request.jwt.claims',
+    '{"sub":"70000000-0000-0000-0000-000000000003","role":"authenticated"}', true);
+select is(
+    (select count(*)::int from public.get_user_secrets_with_shared(50,0)
+     where id=(select v from t_s where k='secret') and is_owner=false), 1,
+    'the teammate (holder of the org role) sees the shared secret');
+
+select set_config('request.jwt.claims',
+    '{"sub":"70000000-0000-0000-0000-000000000004","role":"authenticated"}', true);
+select is(
+    (select count(*)::int from public.get_user_secrets_with_shared(50,0)
+     where id=(select v from t_s where k='secret')), 0,
+    'an outsider does not see it');
+
+-- ===========================================================================
+-- Admins are unchanged
+-- ===========================================================================
+insert into public.user_roles (user_id, role_id)
+select '70000000-0000-0000-0000-000000000004', id from public.roles where name='admin'
+on conflict do nothing;
+select is((public.list_shareable_secret_roles() ->> 'all_roles')::boolean, true,
+    'a secret.share.role holder still gets every role');
+select ok(public.secret_share_role_allowed((select v from t_s where k='role_global_user')),
+    'and may still share with a global role');
+
+select * from finish();
+rollback;
