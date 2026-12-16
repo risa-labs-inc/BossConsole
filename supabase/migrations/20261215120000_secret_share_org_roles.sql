@@ -24,6 +24,9 @@
 --      roles is strictly narrower.
 --
 -- WHAT.
+--   * User UUID targets must be active teammates in a shared vetted organisation,
+--     matching list_shareable_recipients; secret.share.role holders may target
+--     any other user, as the administrative directory already offers.
 --   * secret_share_role_allowed(role): secret.share.role, OR the role belongs to
 --     a VETTED organisation (public.org_is_vetted: not the system org, not open
 --     join) the caller is an active member of.
@@ -39,7 +42,7 @@
 --
 -- The share_secret body is the prod definition read back with
 -- pg_get_functiondef on 2026-12-15 (identical to 20260809000000); only the
--- gates marked CHANGED differ (role, organisation, and sharing with yourself).
+-- gates marked CHANGED differ (user, role, and organisation targets).
 -- ============================================================================
 
 
@@ -131,7 +134,7 @@ GRANT EXECUTE ON FUNCTION public.list_shareable_secret_roles() TO authenticated,
 
 
 -- ----------------------------------------------------------------------------
--- 3. share_secret: same signature and contract, two gates changed
+-- 3. share_secret: same signature and contract, recipient gates enforced
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.share_secret(
     p_secret_id uuid,
@@ -188,6 +191,22 @@ BEGIN
         IF p_target_user_id = auth.uid() THEN
             RETURN jsonb_build_object('success', false, 'error',
                 'You already have this secret: share it with someone else.');
+        END IF;
+
+        -- CHANGED (20261215120000): a raw UUID must obey the same vetted-org
+        -- boundary as list_shareable_recipients. Never use the paged search to
+        -- authorize an id. Permission holders retain deployment-wide sharing.
+        -- Check before looking up the user, so outsiders and unknown ids agree.
+        IF NOT public.authorize('secret.share.role') AND NOT EXISTS (
+            SELECT 1
+            FROM public.organisation_members mine
+            JOIN public.organisation_members recipient ON recipient.org_id = mine.org_id
+            WHERE mine.user_id = auth.uid() AND mine.status = 'active'
+              AND recipient.user_id = p_target_user_id AND recipient.status = 'active'
+              AND public.org_is_vetted(mine.org_id)
+        ) THEN
+            RETURN jsonb_build_object('success', false, 'error',
+                'Unauthorized: you can share with people in your own organisations.');
         END IF;
 
         SELECT u.email INTO v_target_email FROM auth.users u WHERE u.id = p_target_user_id;
@@ -299,6 +318,6 @@ END;
 $function$;
 
 ALTER FUNCTION public.share_secret(uuid,uuid,uuid,text,timestamp with time zone,uuid) OWNER TO postgres;
-COMMENT ON FUNCTION public.share_secret(uuid,uuid,uuid,text,timestamp with time zone,uuid) IS 'Shares a secret with exactly one of a user, a role, or an organisation. Authorization is can_manage_secret. Role targets: secret.share.role for any role, or a role of a vetted organisation the caller belongs to (secret_share_role_allowed). Organisation targets: membership, and a non-vetted (system or open-join) organisation additionally needs secret.share.role.';
+COMMENT ON FUNCTION public.share_secret(uuid,uuid,uuid,text,timestamp with time zone,uuid) IS 'Shares a secret with exactly one of a user, a role, or an organisation. Authorization is can_manage_secret. User targets: another active member of a shared vetted organisation, or any other user for secret.share.role holders. Role targets: secret.share.role for any role, or a role of a vetted organisation the caller belongs to (secret_share_role_allowed). Organisation targets: membership, and a non-vetted (system or open-join) organisation additionally needs secret.share.role.';
 REVOKE EXECUTE ON FUNCTION public.share_secret(uuid,uuid,uuid,text,timestamp with time zone,uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.share_secret(uuid,uuid,uuid,text,timestamp with time zone,uuid) TO authenticated, service_role;

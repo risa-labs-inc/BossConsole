@@ -8,7 +8,7 @@
 -- just the RPC's message. Everything rolls back.
 
 begin;
-select plan(27);
+select plan(38);
 
 select vault.create_secret(
     'cGd0YXAtdGVzdC1rZXktMzItYnl0ZXMtYWVzLW9r',
@@ -154,6 +154,44 @@ select is(
        and shared_with_user_id='70000000-0000-0000-0000-000000000002'), 0,
     'and no self-share row was written');
 
+-- Raw user UUIDs obey the picker boundary too, including before user lookup.
+select is(
+    (public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+        p_target_user_id => '70000000-0000-0000-0000-000000000003') ->> 'success')::boolean,
+    true, 'a member can share directly with a vetted-org teammate');
+select is((select count(*)::int from public.secret_shares where secret_id=(select v from t_s where k='secret')
+    and shared_with_user_id='70000000-0000-0000-0000-000000000003'), 1, 'the direct teammate share wrote a row');
+-- Remove it so later access assertions continue to exercise ROLE shares only.
+delete from public.secret_shares where secret_id=(select v from t_s where k='secret')
+    and shared_with_user_id='70000000-0000-0000-0000-000000000003';
+select is((public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+    p_target_user_id => '70000000-0000-0000-0000-000000000004') ->> 'success')::boolean,
+    false, 'an outsider UUID is refused even when they share an open org');
+select is(public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+    p_target_user_id => '00000000-0000-0000-0000-0000000000ff') ->> 'error',
+    public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+    p_target_user_id => '70000000-0000-0000-0000-000000000004') ->> 'error',
+    'unknown and outsider UUIDs give the same refusal (no existence oracle)');
+select is((public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+    p_target_user_id => '70000000-0000-0000-0000-000000000005') ->> 'success')::boolean,
+    false, 'sharing only the system org is insufficient');
+update public.organisation_members set status='pending'
+where org_id=(select v from t_s where k='org') and user_id='70000000-0000-0000-0000-000000000003';
+select is((public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+    p_target_user_id => '70000000-0000-0000-0000-000000000003') ->> 'success')::boolean,
+    false, 'an inactive recipient is refused');
+update public.organisation_members set status='active'
+where org_id=(select v from t_s where k='org') and user_id='70000000-0000-0000-0000-000000000003';
+update public.organisation_members set status='pending'
+where org_id=(select v from t_s where k='org') and user_id='70000000-0000-0000-0000-000000000002';
+select is((public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+    p_target_user_id => '70000000-0000-0000-0000-000000000003') ->> 'success')::boolean,
+    false, 'an inactive sender cannot use a former vetted-org membership');
+update public.organisation_members set status='active'
+where org_id=(select v from t_s where k='org') and user_id='70000000-0000-0000-0000-000000000002';
+select is((select count(*)::int from public.secret_shares where secret_id=(select v from t_s where k='secret')
+    and shared_with_user_id is not null), 0, 'no refused direct share wrote a row');
+
 -- share_secret with organisations.
 select is(
     (public.share_secret(p_secret_id => (select v from t_s where k='secret'),
@@ -224,6 +262,15 @@ select is((public.list_shareable_secret_roles() ->> 'all_roles')::boolean, true,
     'a secret.share.role holder still gets every role');
 select ok(public.secret_share_role_allowed((select v from t_s where k='role_global_user')),
     'and may still share with a global role');
+
+select is((public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+    p_target_user_id => '70000000-0000-0000-0000-000000000001') ->> 'success')::boolean,
+    true, 'a permission holder can still share with someone outside their vetted orgs');
+select is((select count(*)::int from public.secret_shares where secret_id=(select v from t_s where k='secret')
+    and shared_with_user_id='70000000-0000-0000-0000-000000000001'), 1, 'the admin direct share wrote a row');
+select is((public.share_secret(p_secret_id => (select v from t_s where k='secret'),
+    p_target_user_id => '70000000-0000-0000-0000-000000000004') ->> 'success')::boolean,
+    false, 'permission holders cannot self-share either');
 
 select * from finish();
 rollback;
