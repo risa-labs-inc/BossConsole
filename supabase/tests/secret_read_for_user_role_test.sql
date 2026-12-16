@@ -44,6 +44,20 @@ select '60000000-0000-0000-0000-000000000002', id
 from public.roles where name = 'admin'
 on conflict do nothing;
 
+-- Direct recipients now require a shared vetted organisation (20261215120000).
+-- Keep this older suite's successful single-user path as a teammate share.
+select public.create_organisation_internal(
+    p_slug=>'pgtvault', p_name=>'PGTap Vault',
+    p_owner_id=>'60000000-0000-0000-0000-000000000002',
+    p_visibility=>'private', p_join_policy=>'invite_only');
+insert into public.organisation_members (org_id, user_id, status, joined_at, join_source)
+select o.id, u, 'active', now(), 'admin'
+from public.organisations o
+cross join unnest(array['60000000-0000-0000-0000-000000000001'::uuid,
+                       '60000000-0000-0000-0000-000000000003'::uuid]) u
+where o.slug='pgtvault'
+on conflict do nothing;
+
 create temporary table t_vault (k text primary key, v uuid);
 insert into t_vault select 'role_user', id from public.roles where name = 'user';
 
@@ -124,7 +138,7 @@ select ok(
 
 
 -- ===========================================================================
--- SECTION 3: share_secret enforces it, and only for role targets
+-- SECTION 3: global-role gating and direct teammate sharing
 -- ===========================================================================
 -- Still acting as the plain user, who OWNS the secret. Ownership passes
 -- can_manage_secret, so the role gate is the only thing that can refuse this.
@@ -134,7 +148,7 @@ select is(
         p_target_role_id => (select v from t_vault where k='role_user')
      ) ->> 'success')::boolean,
     false,
-    'a plain OWNER cannot share their own secret with a role'
+    'a plain OWNER cannot share their own secret with a global role'
 );
 select is(
     (select count(*)::int from public.secret_shares
@@ -144,14 +158,14 @@ select is(
     'and no role share row was written (the refusal is not message-only)'
 );
 
--- Sharing with a named person is untouched: one recipient the sharer chose.
+-- Sharing with a named teammate remains allowed.
 select is(
     (public.share_secret(
         p_secret_id => (select v from t_vault where k='own'),
         p_target_user_id => '60000000-0000-0000-0000-000000000003'
      ) ->> 'success')::boolean,
     true,
-    'a plain user CAN still share with an individual user'
+    'a plain user CAN still share with an individual teammate'
 );
 select is(
     (select count(*)::int from public.secret_shares
@@ -161,7 +175,7 @@ select is(
     'and that user share row exists'
 );
 
--- The recipient sees it, which is the whole point of the untouched path.
+-- The recipient sees it, which is the successful single-recipient path.
 select set_config('request.jwt.claims',
     '{"sub":"60000000-0000-0000-0000-000000000003","role":"authenticated"}', true);
 select is(
