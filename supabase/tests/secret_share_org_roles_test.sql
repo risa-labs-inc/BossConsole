@@ -8,7 +8,10 @@
 -- just the RPC's message. Everything rolls back.
 
 begin;
-select plan(38);
+-- The DGX synthetic harness already provisions this named test key. Replace it
+-- transactionally so this suite also runs against that isolated fixture database.
+delete from vault.secrets where name='master_encryption_key';
+select plan(67);
 
 select vault.create_secret(
     'cGd0YXAtdGVzdC1rZXktMzItYnl0ZXMtYWVzLW9r',
@@ -206,6 +209,80 @@ select is(
      where secret_id=(select v from t_s where k='secret')
        and shared_with_org_id=(select v from t_s where k='open')), 0,
     'and no open-org share row was written');
+
+-- Direct writes run with the real PostgREST SQL role, not merely JWT claims.
+-- Even valid targets go through the audited RPC; there is no table-write escape.
+grant select on t_s to authenticated;
+set local role authenticated;
+select is(current_user::text, 'authenticated', 'direct-write regressions use the authenticated SQL role');
+select throws_ok($sql$insert into public.secret_shares(secret_id,shared_with_user_id,shared_by)
+    values ((select v from t_s where k='secret'),'70000000-0000-0000-0000-000000000004','70000000-0000-0000-0000-000000000004')$sql$,
+    '42501', 'permission denied for table secret_shares', 'direct INSERT refused: outsider');
+select throws_ok($sql$update public.secret_shares set shared_with_user_id='70000000-0000-0000-0000-000000000004', shared_by='70000000-0000-0000-0000-000000000004'
+    where secret_id=(select v from t_s where k='secret')$sql$,
+    '42501', 'permission denied for table secret_shares', 'direct UPDATE refused: outsider');
+select throws_ok($sql$insert into public.secret_shares(secret_id,shared_with_user_id,shared_by)
+    values ((select v from t_s where k='secret'),'70000000-0000-0000-0000-000000000002','70000000-0000-0000-0000-000000000004')$sql$,
+    '42501', 'permission denied for table secret_shares', 'direct INSERT refused: self');
+select throws_ok($sql$update public.secret_shares set shared_with_user_id='70000000-0000-0000-0000-000000000002', shared_by='70000000-0000-0000-0000-000000000004'
+    where secret_id=(select v from t_s where k='secret')$sql$,
+    '42501', 'permission denied for table secret_shares', 'direct UPDATE refused: self');
+select throws_ok($sql$insert into public.secret_shares(secret_id,shared_with_role_id,shared_by)
+    values ((select v from t_s where k='secret'),(select v from t_s where k='role_global_user'),'70000000-0000-0000-0000-000000000004')$sql$,
+    '42501', 'permission denied for table secret_shares', 'direct INSERT refused: global role');
+select throws_ok($sql$update public.secret_shares set shared_with_role_id=(select v from t_s where k='role_global_user'), shared_by='70000000-0000-0000-0000-000000000004'
+    where secret_id=(select v from t_s where k='secret')$sql$,
+    '42501', 'permission denied for table secret_shares', 'direct UPDATE refused: global role');
+select throws_ok($sql$insert into public.secret_shares(secret_id,shared_with_org_id,shared_by)
+    values ((select v from t_s where k='secret'),(select id from public.organisations where is_system limit 1),'70000000-0000-0000-0000-000000000004')$sql$,
+    '42501', 'permission denied for table secret_shares', 'direct INSERT refused: system org');
+select throws_ok($sql$update public.secret_shares set shared_with_org_id=(select id from public.organisations where is_system limit 1), shared_by='70000000-0000-0000-0000-000000000004'
+    where secret_id=(select v from t_s where k='secret')$sql$,
+    '42501', 'permission denied for table secret_shares', 'direct UPDATE refused: system org');
+select throws_ok($sql$insert into public.secret_shares(secret_id,shared_with_org_id,shared_by)
+    values ((select v from t_s where k='secret'),(select v from t_s where k='open'),'70000000-0000-0000-0000-000000000004')$sql$,
+    '42501', 'permission denied for table secret_shares', 'direct INSERT refused: open org');
+select throws_ok($sql$update public.secret_shares set shared_with_org_id=(select v from t_s where k='open'), shared_by='70000000-0000-0000-0000-000000000004'
+    where secret_id=(select v from t_s where k='secret')$sql$,
+    '42501', 'permission denied for table secret_shares', 'direct UPDATE refused: open org');
+select throws_ok($sql$insert into public.secret_shares(secret_id,shared_with_user_id,shared_by)
+    values ((select v from t_s where k='secret'),'70000000-0000-0000-0000-000000000003','70000000-0000-0000-0000-000000000004')$sql$,
+    '42501', 'permission denied for table secret_shares', 'direct INSERT refused: valid teammate with forged actor');
+select throws_ok($sql$update public.secret_shares set shared_with_user_id='70000000-0000-0000-0000-000000000003', shared_by='70000000-0000-0000-0000-000000000004'
+    where secret_id=(select v from t_s where k='secret')$sql$,
+    '42501', 'permission denied for table secret_shares', 'direct UPDATE refused: valid teammate with forged actor');
+select throws_ok($sql$delete from public.secret_shares where secret_id=(select v from t_s where k='secret')$sql$,
+    '42501', 'permission denied for table secret_shares', 'direct DELETE cannot bypass unshare audit');
+select throws_ok($sql$insert into public.secret_access_log(secret_id,user_id,operation)
+    values ((select v from t_s where k='secret'),'70000000-0000-0000-0000-000000000004','share')$sql$,
+    '42501', 'permission denied for table secret_access_log', 'authenticated actor cannot forge audit rows');
+select throws_ok('truncate public.secret_shares', '42501',
+    'permission denied for table secret_shares', 'authenticated cannot erase shares outside the audited RPC');
+select throws_ok('truncate public.secret_access_log', '42501',
+    'permission denied for table secret_access_log', 'authenticated cannot erase share audit history');
+select is((public.share_secret(p_secret_id=>(select v from t_s where k='secret'),
+    p_target_user_id=>'70000000-0000-0000-0000-000000000003', p_notes=>'authenticated-regression')->>'success')::boolean,
+    true, 'authenticated RPC still writes a valid teammate share');
+select is((select shared_by from public.secret_shares where secret_id=(select v from t_s where k='secret')
+    and shared_with_user_id='70000000-0000-0000-0000-000000000003'),
+    '70000000-0000-0000-0000-000000000002'::uuid, 'RPC attribution is the authenticated caller');
+select ok(exists(select 1 from public.secret_access_log where secret_id=(select v from t_s where k='secret')
+    and operation='share' and user_id='70000000-0000-0000-0000-000000000002'
+    and metadata->>'target_user_id'='70000000-0000-0000-0000-000000000003'
+    and metadata->>'notes'='authenticated-regression'), 'RPC records the authenticated share audit');
+select is((public.unshare_secret(p_secret_id=>(select v from t_s where k='secret'),
+    p_target_user_id=>'70000000-0000-0000-0000-000000000003')->>'success')::boolean,
+    true, 'authenticated unshare RPC still works without table DELETE');
+select ok(exists(select 1 from public.secret_access_log where secret_id=(select v from t_s where k='secret')
+    and operation='unshare' and user_id='70000000-0000-0000-0000-000000000002'), 'RPC records authenticated unshare audit');
+select is((public.share_secret(p_secret_id=>(select v from t_s where k='secret'), p_target_user_id=>'70000000-0000-0000-0000-000000000004')->>'success')::boolean, false, 'authenticated RPC refuses outsider');
+select is((public.share_secret(p_secret_id=>(select v from t_s where k='secret'), p_target_user_id=>'70000000-0000-0000-0000-000000000002')->>'success')::boolean, false, 'authenticated RPC refuses self');
+select is((public.share_secret(p_secret_id=>(select v from t_s where k='secret'), p_target_role_id=>(select v from t_s where k='role_global_user'))->>'success')::boolean, false, 'authenticated RPC refuses global role');
+select is((public.share_secret(p_secret_id=>(select v from t_s where k='secret'), p_target_role_id=>(select v from t_s where k='role_other_user'))->>'success')::boolean, false, 'authenticated RPC refuses other org role');
+select is((public.share_secret(p_secret_id=>(select v from t_s where k='secret'), p_target_org_id=>(select id from public.organisations where is_system limit 1))->>'success')::boolean, false, 'authenticated RPC refuses system org');
+select is((public.share_secret(p_secret_id=>(select v from t_s where k='secret'), p_target_org_id=>(select v from t_s where k='open'))->>'success')::boolean, false, 'authenticated RPC refuses open org');
+select ok(has_table_privilege('service_role', 'public.secret_shares', 'INSERT,UPDATE,DELETE'), 'service_role keeps server-side share mutation privileges');
+reset role;
 
 -- ===========================================================================
 -- Recipients

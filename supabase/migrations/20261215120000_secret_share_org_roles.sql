@@ -321,3 +321,13 @@ ALTER FUNCTION public.share_secret(uuid,uuid,uuid,text,timestamp with time zone,
 COMMENT ON FUNCTION public.share_secret(uuid,uuid,uuid,text,timestamp with time zone,uuid) IS 'Shares a secret with exactly one of a user, a role, or an organisation. Authorization is can_manage_secret. User targets: another active member of a shared vetted organisation, or any other user for secret.share.role holders. Role targets: secret.share.role for any role, or a role of a vetted organisation the caller belongs to (secret_share_role_allowed). Organisation targets: membership, and a non-vetted (system or open-join) organisation additionally needs secret.share.role.';
 REVOKE EXECUTE ON FUNCTION public.share_secret(uuid,uuid,uuid,text,timestamp with time zone,uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.share_secret(uuid,uuid,uuid,text,timestamp with time zone,uuid) TO authenticated, service_role;
+
+-- Authenticated clients must use the checked, audited share_secret/unshare_secret
+-- entry points. The inherited table policies checked only secret management,
+-- allowing direct writes to bypass recipient gates and forge shared_by. Definer
+-- RPCs execute as postgres; service_role retains its server-side privileges.
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
+    ON TABLE public.secret_shares FROM PUBLIC, anon, authenticated;
+DROP POLICY IF EXISTS secret_shares_insert ON public.secret_shares;
+DROP POLICY IF EXISTS secret_shares_update ON public.secret_shares;
+DROP POLICY IF EXISTS secret_shares_delete ON public.secret_shares;
