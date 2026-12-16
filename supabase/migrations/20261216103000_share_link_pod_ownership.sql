@@ -99,3 +99,7 @@ BEGIN
         'inviter_name', l.inviter_name, 'instance_id', l.instance_id, 'expires_at', l.expires_at);
 END;
 $$;
+
+-- The explicit-anon DDL event trigger revokes anon EXECUTE even on CREATE OR REPLACE.
+-- Preview is deliberately public (as in the registry migration); restore its exact grant.
+GRANT EXECUTE ON FUNCTION public.share_link_preview(text) TO anon, authenticated, service_role;
