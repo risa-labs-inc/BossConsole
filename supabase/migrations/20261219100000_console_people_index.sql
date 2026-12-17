@@ -161,17 +161,18 @@ BEGIN
         COALESCE(pg_catalog.array_agg(i.value->>'instance_id'),'{}'), COALESCE(pg_catalog.array_agg(o.value->>'state'),'{}')
    INTO v_users, v_emails, v_on, v_states
    FROM pg_catalog.jsonb_array_elements(p_inventory->'instances') i CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(i.value->'users') o;
- IF (SELECT pg_catalog.count(DISTINCT x) FROM pg_catalog.unnest(v_pods) x)<>pg_catalog.cardinality(v_pods) THEN
-  RAISE EXCEPTION 'duplicate_inventory_instance' USING ERRCODE='23505';
- END IF;
- IF (SELECT pg_catalog.count(DISTINCT x) FROM pg_catalog.unnest(v_users) x)<>pg_catalog.cardinality(v_users) THEN
-  RAISE EXCEPTION 'duplicate_inventory_owner' USING ERRCODE='23505';
- END IF;
  -- Every owner is a live account with that email: one index lookup each.
  IF (SELECT pg_catalog.count(*) FROM auth.users u
       JOIN unnest(v_users, v_emails) x(id, email) ON u.id=x.id
      WHERE u.id=ANY(v_users) AND u.deleted_at IS NULL AND u.email IS NOT NULL AND pg_catalog.lower(u.email::text)=x.email)<>pg_catalog.cardinality(v_users) THEN
   RAISE EXCEPTION 'inventory_owner_mismatch' USING ERRCODE='22023';
+ END IF;
+ -- Preserve owner-validation errors even when the same invalid snapshot also contains duplicates.
+ IF (SELECT pg_catalog.count(DISTINCT x) FROM pg_catalog.unnest(v_pods) x)<>pg_catalog.cardinality(v_pods) THEN
+  RAISE EXCEPTION 'duplicate_inventory_instance' USING ERRCODE='23505';
+ END IF;
+ IF (SELECT pg_catalog.count(DISTINCT x) FROM pg_catalog.unnest(v_users) x)<>pg_catalog.cardinality(v_users) THEN
+  RAISE EXCEPTION 'duplicate_inventory_owner' USING ERRCODE='23505';
  END IF;
  -- Then write only the differences: pods, owners that left, owners (new or moved), pods that are gone (their owners cascade).
  INSERT INTO public.platform_pod_inventory AS cur(deployment,instance_id,state,capacity,image,tier,runtime_state,health,started_at,restart_count)
