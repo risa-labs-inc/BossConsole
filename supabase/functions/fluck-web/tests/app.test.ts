@@ -493,6 +493,31 @@ Deno.test("GET /api/instances calls fluck_web_list_instances as the user, filter
   }
 }))
 
+Deno.test("GET /api/instances hides only the same agent relay twin at the same normalized origin", withEnv(async () => {
+  const bare = { ...ROW, instance_id: "pod", agent_name: "Max", endpoint_url: "https://HOST.example:443/" }
+  const twin = { ...ROW, instance_id: "POD-MAX", agent_name: "Max", endpoint_url: "https://host.example" }
+  const stub = backend({ list: () => json([bare, twin]) })
+  try {
+    const res = await app.request(`${BASE}/api/instances`, { headers: { ...SECURE, cookie: `__Secure-boss_fluck_at=${JWT}` } })
+    assertEquals((await res.json()).instances.map((r: { instance_id: string }) => r.instance_id), ["POD-MAX"])
+  } finally { stub.restore() }
+}))
+
+Deno.test("GET /api/instances preserves genuine other engines and bare instances without a twin", withEnv(async () => {
+  const rows = [
+    { ...ROW, instance_id: "pod-a", agent_name: "Optimist" },
+    { ...ROW, instance_id: "pod-a-max", agent_name: "Max" },
+    { ...ROW, instance_id: "pod-b", agent_name: "Max", endpoint_url: "https://other.example" },
+    { ...ROW, instance_id: "pod-b-max", agent_name: "Max" },
+    { ...ROW, instance_id: "pod-c", agent_name: "Max" },
+  ]
+  const stub = backend({ list: () => json(rows) })
+  try {
+    const res = await app.request(`${BASE}/api/instances`, { headers: { ...SECURE, cookie: `__Secure-boss_fluck_at=${JWT}` } })
+    assertEquals((await res.json()).instances.map((r: { instance_id: string }) => r.instance_id), rows.map((r) => r.instance_id))
+  } finally { stub.restore() }
+}))
+
 Deno.test("GET /api/instances keeps an existing CSRF nonce so two tabs agree", withEnv(async () => {
   const stub = backend()
   try {
