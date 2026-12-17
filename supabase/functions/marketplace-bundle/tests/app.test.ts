@@ -9,6 +9,7 @@ import {
   Unauthorized,
 } from "../app.ts";
 import { bundle, connectorManifest, skillBundle } from "./helpers.ts";
+import ember from "./fixtures/ember.theme.json" with { type: "json" };
 
 const U = "99999999-8888-4777-8666-555555555555";
 const VID = "11111111-2222-4333-8444-555555555555";
@@ -59,6 +60,8 @@ function harness(over: Partial<Deps> = {}) {
       log.access.push(a);
       return Promise.resolve("bundles/" + "b".repeat(64) + ".zip");
     },
+    themes: () => Promise.resolve([]),
+    read: () => Promise.reject(new Error("read 404")),
     ...over,
   };
   const app = createApp(deps);
@@ -389,4 +392,53 @@ Deno.test("review: a signed url for the creator or a platform reader, else 403",
   assertEquals(d.status, 403);
   assertEquals(denied.log.sign.length, 0);
   assertEquals((await call("review", json({ version_id: "nope" }))).status, 400);
+});
+
+Deno.test("previews: the live themes' colours, read once, with nothing installed or signed", async () => {
+  const zip = bundle({
+    schema: 1,
+    kind: "theme",
+    slug: "ember",
+    name: "Ember",
+    summary: "Warm.",
+    publisher_name: "Acme",
+    theme: { entry: "theme.json" },
+  }, { "theme.json": new TextEncoder().encode(JSON.stringify(ember)) });
+  const reads: string[] = [];
+  const { call, log } = harness({
+    themes: () =>
+      Promise.resolve([
+        { slug: "ember", version: 2, path: "good.zip" },
+        { slug: "gone", version: 1, path: "missing.zip" },
+      ]),
+    read: (p) => {
+      reads.push(p);
+      return p === "good.zip" ? Promise.resolve(zip) : Promise.reject(new Error("read 404"));
+    },
+  });
+  const ask = () => call("previews", json({ slugs: ["ember", "gone"] }));
+  const r = await ask();
+  assertEquals(r.status, 200);
+  assertEquals(await bodyOf(r), {
+    previews: [{ slug: "ember", version: 2, preview: ember.preview }],
+  });
+  await (await ask()).body?.cancel();
+  assertEquals(reads.filter((p) => p === "good.zip").length, 1);
+  assertEquals([log.install.length, log.sign.length], [0, 0]);
+});
+
+Deno.test("previews: signed in only, and a bounded list of listing names", async () => {
+  const { call } = harness();
+  for (
+    const [status, r] of [
+      [401, await call("previews", { ...json({ slugs: ["ember"] }), token: "bad" })],
+      [400, await call("previews", json({ slugs: "ember" }))],
+      [400, await call("previews", json({ slugs: ["../x"] }))],
+      [400, await call("previews", json({ slugs: Array(51).fill("ember") }))],
+      [200, await call("previews", json({ slugs: [] }))],
+    ] as [number, Response][]
+  ) {
+    assertEquals(r.status, status);
+    await r.body?.cancel();
+  }
 });

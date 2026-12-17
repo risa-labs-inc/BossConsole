@@ -4,10 +4,12 @@
  *                                      (base64 UTF-8, skills only)                 -> precheck, store, marketplace_submit_bundle
  *   POST /marketplace-bundle/download  {slug, agent[, auto_install]}                 -> marketplace_install_v2 (or marketplace_auto_install_fetch when auto_install) + signed URL
  *   POST /marketplace-bundle/review    {version_id}                               -> signed URL for the creator or a platform reader
+ *   POST /marketplace-bundle/previews  {slugs}                                    -> {previews: [{slug, version, preview}]}, the colours of live theme listings; not an install
  * Every answer is JSON. Errors are {error, message} with a 4xx/5xx; zip contents and stack traces are never echoed.
  */
 import { validateBundle } from "./zip.ts";
 import { BundleError, setupMessageFromHeader } from "./manifest.ts";
+import type { ThemePackage } from "./theme.ts";
 
 export const MAX_BYTES = 10 * 1024 * 1024;
 /** Past this an oversized upload is cut off rather than drained. */
@@ -60,6 +62,16 @@ export interface Deps {
   sign(path: string): Promise<string>;
   /** marketplace_bundle_access as the service role: the path, or null. */
   access(userId: string, versionId: string): Promise<string | null>;
+  /** marketplace_theme_bundles as the service role: the live bundle of each theme listing. */
+  themes(slugs: string[]): Promise<ThemeBundle[]>;
+  /** A stored bundle's bytes, read with the service role. */
+  read(path: string): Promise<Uint8Array>;
+}
+
+export interface ThemeBundle {
+  slug: string;
+  version: number;
+  path: string;
 }
 
 /** The caller has no right to the thing they asked for. */
@@ -177,7 +189,54 @@ function refusal(r: Record<string, unknown>): Response | null {
   return fail(statusFor(r.error), r.error, message(r.error));
 }
 
+/** Most themes one /previews call answers, and how many bundles it reads at once. */
+export const MAX_PREVIEWS = 50;
+const READS = 4;
+/** Previews kept per warm instance. A path names the bundle's hash, so an entry never goes stale. */
+const CACHED = 500;
+
 export function createApp(deps: Deps): (req: Request) => Promise<Response> {
+  const seen = new Map<string, ThemePackage["preview"]>();
+
+  async function preview(path: string): Promise<ThemePackage["preview"] | null> {
+    const kept = seen.get(path);
+    if (kept) return kept;
+    try {
+      const p = validateBundle(await deps.read(path)).theme?.preview ?? null;
+      if (p) {
+        if (seen.size >= CACHED) seen.delete(seen.keys().next().value!);
+        seen.set(path, p);
+      }
+      return p;
+    } catch (e) {
+      // One unreadable bundle costs its own preview, never the others'.
+      console.error("marketplace-bundle", "previews", e instanceof Error ? e.name : "error");
+      return null;
+    }
+  }
+
+  async function previews(req: Request, jwt: string): Promise<Response> {
+    if (!(await deps.user(jwt))) return fail(401, "unauthorized", "Sign in again.");
+    const slugs = (await readJson(req))?.slugs;
+    if (
+      !Array.isArray(slugs) || slugs.length > MAX_PREVIEWS ||
+      !slugs.every((s) => typeof s === "string" && SLUG.test(s))
+    ) {
+      return fail(400, "invalid_request", `slugs: at most ${MAX_PREVIEWS} listing names.`);
+    }
+    const found = slugs.length ? await deps.themes([...new Set(slugs as string[])]) : [];
+    const out: { slug: string; version: number; preview: ThemePackage["preview"] }[] = [];
+    for (let i = 0; i < found.length; i += READS) {
+      const batch = found.slice(i, i + READS);
+      const got = await Promise.all(batch.map((t) => preview(t.path)));
+      batch.forEach((t, n) => {
+        const p = got[n];
+        if (p) out.push({ slug: t.slug, version: t.version, preview: p });
+      });
+    }
+    return json(200, { previews: out });
+  }
+
   async function upload(req: Request, jwt: string, url: URL): Promise<Response> {
     const userId = await deps.user(jwt);
     if (!userId) return fail(401, "unauthorized", "Sign in again.");
@@ -270,7 +329,7 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
     const parts = url.pathname.split("/").filter(Boolean);
     const at = parts.lastIndexOf("marketplace-bundle");
     const route = at >= 0 ? parts.slice(at + 1).join("/") : "";
-    if (req.method !== "POST" || !["upload", "download", "review"].includes(route)) {
+    if (req.method !== "POST" || !["upload", "download", "review", "previews"].includes(route)) {
       return fail(404, "not_found", "No such route.");
     }
     const jwt = bearer(req);
@@ -278,6 +337,7 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
     try {
       if (route === "upload") return await upload(req, jwt, url);
       if (route === "download") return await download(req, jwt);
+      if (route === "previews") return await previews(req, jwt);
       return await review(req, jwt);
     } catch (e) {
       if (e instanceof Unauthorized) return fail(401, "unauthorized", "Sign in again.");

@@ -1,4 +1,10 @@
-import { type Deps, type PrecheckArgs, type SubmitArgs, Unauthorized } from "./app.ts";
+import {
+  type Deps,
+  type PrecheckArgs,
+  type SubmitArgs,
+  type ThemeBundle,
+  Unauthorized,
+} from "./app.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -152,6 +158,25 @@ export function restDeps(): Deps {
       }
       const p = await r.json();
       return typeof p === "string" && p !== "" ? p : null;
+    },
+    async themes(slugs) {
+      const r = await rpc("marketplace_theme_bundles", svc, { p_slugs: slugs });
+      if (!r.ok) {
+        await r.body?.cancel();
+        throw new Error(`themes ${r.status}`);
+      }
+      return await r.json() as ThemeBundle[];
+    },
+    async read(path) {
+      const r = await fetch(`${url}/storage/v1/object/marketplace-bundles/${path}`, {
+        headers: svc,
+        signal: timeout(),
+      });
+      if (!r.ok) {
+        await r.body?.cancel();
+        throw new Error(`read ${r.status}`);
+      }
+      return new Uint8Array(await r.arrayBuffer());
     },
   };
 }
