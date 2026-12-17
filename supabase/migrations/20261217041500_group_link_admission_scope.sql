@@ -2,7 +2,15 @@
 -- This migration changes no accepted direct peer's existing Operate policy.
 -- Deploy compatible front door/platform/Max before enabling hosted Join; legacy group admission fails closed.
 ALTER TABLE public.fluck_peer_links ADD COLUMN IF NOT EXISTS origin text NOT NULL DEFAULT 'direct';
+ALTER TABLE public.fluck_peer_links DROP CONSTRAINT IF EXISTS fluck_peer_links_origin_check; -- re-runnable
 ALTER TABLE public.fluck_peer_links ADD CONSTRAINT fluck_peer_links_origin_check CHECK (origin IN ('direct', 'group_link'));
+-- A pending or declined request suspends the organisation grant between two colleagues. Joining a group turns that row
+-- into an accepted group_link row, so the suspension is kept here: a group Join must never restore what was refused.
+ALTER TABLE public.fluck_peer_links ADD COLUMN IF NOT EXISTS org_suspended boolean NOT NULL DEFAULT false;
+COMMENT ON COLUMN public.fluck_peer_links.origin IS
+    'What an accepted row grants: direct (a link both accepted) or group_link (authenticated group envelopes only).';
+COMMENT ON COLUMN public.fluck_peer_links.org_suspended IS
+    'For a group_link row made from a pending or declined request: the organisation grant stays suspended.';
 
 CREATE OR REPLACE FUNCTION public.fluck_a2a_relation(p_a uuid, p_b uuid, p_a_kind text, p_b_kind text)
 RETURNS text LANGUAGE plpgsql STABLE SET search_path = '' AS $$
@@ -191,7 +199,9 @@ BEGIN
             PERFORM public.share_link_audit(p_token_hash, 'admit_refused', v_uid, v_subject, '{"reason":"peer_revoked"}'::jsonb);
             RETURN pg_catalog.jsonb_build_object('ok', false, 'error', 'peer_revoked');
         ELSIF p.status IN ('pending', 'declined') THEN
-            UPDATE public.fluck_peer_links f SET status = 'accepted', responded_at = now(), origin = 'group_link' WHERE f.id = p.id;
+            UPDATE public.fluck_peer_links f
+                SET status = 'accepted', responded_at = now(), origin = 'group_link', org_suspended = true
+                WHERE f.id = p.id;
         END IF;
     END IF;
 
@@ -202,11 +212,6 @@ BEGIN
     RETURN pg_catalog.jsonb_build_object('ok', true, 'already', false, 'subject_id', v_subject);
 END;
 $$;
-COMMENT ON FUNCTION public.share_link_admit_group(text, text) IS
-    'Share-link registry: the link owner admits a visitor by email through an open link: makes the owner<->visitor '
-    'fluck_peer_links row accepted (never over a revoked one), records the admission and counts one use per person. '
-    'Errors: invalid, expired, revoked, full, no_account, self, peer_revoked.';
-
 
 CREATE OR REPLACE FUNCTION public.share_link_admit(p_token_hash text, p_email text) RETURNS jsonb
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
@@ -289,7 +294,9 @@ BEGIN
             PERFORM public.share_link_audit(p_token_hash, 'admit_refused', v_uid, v_subject, '{"reason":"peer_revoked"}'::jsonb);
             RETURN pg_catalog.jsonb_build_object('ok', false, 'error', 'peer_revoked');
         ELSIF p.status IN ('pending', 'declined') THEN
-            UPDATE public.fluck_peer_links f SET status = 'accepted', responded_at = now() WHERE f.id = p.id;
+            UPDATE public.fluck_peer_links f
+                SET status = 'accepted', responded_at = now(), origin = 'direct', org_suspended = false
+                WHERE f.id = p.id;
         END IF;
     END IF;
 
@@ -303,7 +310,8 @@ $$;
 COMMENT ON FUNCTION public.share_link_admit(text, text) IS
     'Share-link registry: the link owner admits a visitor by email through an open link: makes the owner<->visitor '
     'fluck_peer_links row accepted (never over a revoked one), records the admission and counts one use per person. '
-    'Errors: invalid, expired, revoked, full, no_account, self, peer_revoked.';
+    'Errors: invalid, expired, revoked, full, no_account, self, peer_revoked, upgrade_required (a group link: use '
+    'share_link_admit_group).';
 
 
 REVOKE ALL ON FUNCTION public.share_link_admit_group(text,text) FROM PUBLIC, anon;
@@ -328,7 +336,8 @@ BEGIN
     END IF;
     UPDATE public.fluck_peer_links l
         SET status = CASE WHEN p_accept THEN 'accepted' ELSE 'declined' END,
-            responded_at = now(), origin = CASE WHEN p_accept THEN 'direct' ELSE l.origin END
+            responded_at = now(), origin = CASE WHEN p_accept THEN 'direct' ELSE l.origin END,
+            org_suspended = CASE WHEN p_accept THEN false ELSE l.org_suspended END
         WHERE l.id = p_id AND l.recipient_id = actor AND l.status = 'pending'
         RETURNING l.id INTO updated;
     IF updated IS NULL THEN
@@ -375,7 +384,21 @@ BEGIN
     SELECT i.agent_kind INTO my_kind FROM public.fluck_web_instances i
         WHERE i.user_id = actor AND i.instance_id = p_instance_id;
     rel := public.fluck_a2a_relation(from_user, actor, from_kind, my_kind);
-    IF rel IS NULL OR rel = 'group_link' THEN
+    -- A group link adds group envelopes only, and this caller does not say it enforces that, so the link counts for
+    -- nothing here. Two colleagues their organisation connects keep that read-only grant: sharing a group must not cut
+    -- them off on an older Max.
+    IF rel = 'group_link' THEN
+        rel := CASE WHEN from_kind = my_kind
+                     AND public.fluck_a2a_org_enabled()
+                     AND NOT EXISTS (
+                         SELECT 1 FROM public.fluck_peer_links l
+                         WHERE l.org_suspended
+                           AND least(l.requester_id, l.recipient_id) = least(from_user, actor)
+                           AND greatest(l.requester_id, l.recipient_id) = greatest(from_user, actor))
+                     AND public.fluck_a2a_shared_org(from_user, actor) IS NOT NULL
+                    THEN 'org' END;
+    END IF;
+    IF rel IS NULL THEN
         RAISE EXCEPTION 'ticket_invalid' USING ERRCODE = 'P0001';
     END IF;
     RETURN QUERY
