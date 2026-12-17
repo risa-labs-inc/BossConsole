@@ -428,3 +428,34 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.fluck_a2a_consume_ticket(text, text, boolean) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.fluck_a2a_consume_ticket(text, text, boolean) TO authenticated;
+
+-- Settlement cannot create a grant: after a local revoke/rotation the owner may only
+-- recover an already committed admission from a lost response, even if registry
+-- reconciliation has not yet revoked the central link row.
+CREATE OR REPLACE FUNCTION public.share_link_settle_group(p_token_hash text, p_email text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+    actor uuid := auth.uid();
+    l public.share_links;
+    subject uuid;
+BEGIN
+    IF actor IS NULL OR p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' THEN
+        RETURN pg_catalog.jsonb_build_object('ok', false, 'error', 'invalid');
+    END IF;
+    SELECT * INTO l FROM public.share_links s WHERE s.token_hash = p_token_hash FOR UPDATE;
+    IF NOT FOUND OR l.owner_id <> actor OR l.kind <> 'group' THEN
+        RETURN pg_catalog.jsonb_build_object('ok', false, 'error', 'invalid');
+    END IF;
+    SELECT u.id INTO subject FROM auth.users u
+        WHERE pg_catalog.lower(u.email::text) = pg_catalog.lower(pg_catalog.btrim(COALESCE(p_email, '')))
+        ORDER BY (u.email_confirmed_at IS NULL), u.created_at LIMIT 1;
+    IF subject IS NOT NULL AND EXISTS (
+        SELECT 1 FROM public.share_link_admissions a WHERE a.token_hash = p_token_hash AND a.subject_id = subject
+    ) THEN
+        RETURN pg_catalog.jsonb_build_object('ok', true, 'already', true, 'subject_id', subject);
+    END IF;
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'error', 'revoked');
+END;
+$$;
+REVOKE ALL ON FUNCTION public.share_link_settle_group(text,text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.share_link_settle_group(text,text) TO authenticated;

@@ -1,6 +1,6 @@
 -- Scope/commit contract for Max PR323. No deployment. Run with supabase test db.
 begin;
-select plan(28);
+select plan(35);
 insert into auth.users(id,email,email_confirmed_at) values
  ('e6170000-0000-4000-8000-000000000001','scope-owner@test.invalid',now()),
  ('e6170000-0000-4000-8000-000000000002','scope-new@test.invalid',now()),
@@ -67,6 +67,16 @@ select set_config('request.jwt.claim.sub','e6170000-0000-4000-8000-000000000002'
 select throws_ok($q$select * from public.fluck_a2a_consume_ticket(repeat('W',43),'scope-new-max',true)$q$,'P0001','ticket_invalid','a ticket minted before revocation cannot restore access');
 select is((select pronargdefaults::int from pg_proc where oid='public.fluck_a2a_consume_ticket(text,text,boolean)'::regprocedure),0,'scoped overload has no defaults or ambiguous omitted flag');
 select ok(not has_function_privilege('anon','public.fluck_a2a_consume_ticket(text,text,boolean)','EXECUTE'),'anonymous cannot redeem scoped tickets');
+
+select set_config('request.jwt.claim.sub','e6170000-0000-4000-8000-000000000001',true);
+select is(public.share_link_settle_group(repeat('a',64),'scope-new@test.invalid')->>'already','true','settle recovers committed admission after revoke');
+select is(public.share_link_settle_group(repeat('c',64),'scope-other@test.invalid')->>'error','revoked','settle cannot create admission on a still-open central token');
+select is((select count(*)::int from public.share_link_admissions where token_hash=repeat('c',64) and subject_id='e6170000-0000-4000-8000-000000000004'),0,'settle creates no admission');
+select is((select count(*)::int from public.fluck_peer_links where recipient_id='e6170000-0000-4000-8000-000000000004'),0,'settle creates no peer');
+select is(public.share_link_settle_group(repeat('b',64),'scope-direct@test.invalid')->>'error','invalid','settle rejects non-group link');
+select ok(not has_function_privilege('anon','public.share_link_settle_group(text,text)','EXECUTE'),'settle excludes anonymous');
+select set_config('request.jwt.claim.sub','e6170000-0000-4000-8000-000000000002',true);
+select is(public.share_link_settle_group(repeat('a',64),'scope-new@test.invalid')->>'error','invalid','settle requires actual link owner');
 
 select * from finish();
 rollback;
