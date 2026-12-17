@@ -5,7 +5,7 @@
  */
 import { unzipSync } from "fflate";
 import { BundleError, type Manifest, validateManifest } from "./manifest.ts";
-import { FONT_PATH, parseTheme } from "./theme.ts";
+import { FONT_PATH, parseTheme, type ThemePackage } from "./theme.ts";
 
 export const LIMITS = {
   compressed: 10 * 1024 * 1024,
@@ -240,7 +240,7 @@ const THEME_MAX_FONTS = 2;
  * A theme is theme.json, an optional art.svg and up to two fonts/NAME.woff2, nothing else; theme.json must pass the
  * port of Max's ThemePackage validator (theme.ts), with its id equal to the slug.
  */
-function checkTheme(manifest: Manifest, files: Map<string, Uint8Array>): void {
+function checkTheme(manifest: Manifest, files: Map<string, Uint8Array>): ThemePackage {
   let fonts = 0;
   for (const name of files.keys()) {
     if (name === "boss.json" || name === "theme.json" || name === "art.svg") continue;
@@ -252,7 +252,7 @@ function checkTheme(manifest: Manifest, files: Map<string, Uint8Array>): void {
   }
   if (fonts > THEME_MAX_FONTS) invalid("A theme may carry at most two fonts.");
   const text = new TextDecoder("utf-8").decode(files.get("theme.json"));
-  parseTheme(text, files, manifest.slug);
+  return parseTheme(text, files, manifest.slug);
 }
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
@@ -273,6 +273,8 @@ export interface ValidatedBundle {
   manifest: Manifest;
   /** Regular files in the archive: name -> uncompressed size. */
   files: Map<string, number>;
+  /** A theme bundle's parsed theme.json. */
+  theme?: ThemePackage;
 }
 
 /** Validates a zip and its boss.json. Throws BundleError; never returns content beyond the manifest. */
@@ -315,9 +317,11 @@ export function validateBundle(zip: Uint8Array): ValidatedBundle {
     if (f!.size > r.maxBytes) invalid(`a file named in boss.json is too large`);
   }
   if (manifest.kind === "skill") checkSkillFits(files);
-  if (manifest.kind === "theme") checkTheme(manifest, new Map(Object.entries(extracted)));
+  const theme = manifest.kind === "theme"
+    ? checkTheme(manifest, new Map(Object.entries(extracted)))
+    : undefined;
   if (manifest.kind === "connector" && manifest.connector?.type === "scripts") {
     checkAllText(new Map(Object.entries(extracted)));
   }
-  return { manifest, files: new Map([...files].map(([n, e]) => [n, e.size])) };
+  return { manifest, files: new Map([...files].map(([n, e]) => [n, e.size])), theme };
 }
