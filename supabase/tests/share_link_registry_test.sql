@@ -30,6 +30,23 @@ insert into public.fluck_web_instances (user_id, instance_id, label, agent_name,
     (pg_temp.u('a2'), 'bbbb-max', 'Pod', 'Max', 'https://bbbb.share-sl.test'),
     (pg_temp.u('a3'), 'cccc-max', 'Pod', 'Max', 'https://cccc.share-sl.test');
 
+-- The provisioner is authoritative for hosted pod ownership; clients can forge heartbeat rows.
+insert into public.platform_inventory_sources
+    (deployment,last_snapshot_id,last_attempt_at,runtime_available,optimist_configured,max_configured)
+values ('share-sl-test',gen_random_uuid(),now(),true,true,true),
+       ('share-sl-test-alt',gen_random_uuid(),now(),true,true,true);
+insert into public.platform_pod_inventory
+    (deployment,instance_id,state,capacity,tier,runtime_state,health,started_at)
+values ('share-sl-test','aaaa','active',1,'standard','running','healthy',0),
+       ('share-sl-test-alt','aaaa2','active',1,'standard','running','healthy',0),
+       ('share-sl-test','bbbb','active',1,'standard','running','healthy',0),
+       ('share-sl-test','cccc','active',1,'standard','running','healthy',0);
+insert into public.platform_pod_owners(deployment,instance_id,user_id,state)
+values ('share-sl-test','aaaa',pg_temp.u('a1'),'assigned'),
+       ('share-sl-test-alt','aaaa2',pg_temp.u('a1'),'assigned'),
+       ('share-sl-test','bbbb',pg_temp.u('a2'),'assigned'),
+       ('share-sl-test','cccc',pg_temp.u('a3'),'assigned');
+
 create temp table hs (k text primary key, h text) on commit drop;
 insert into hs select k, encode(extensions.digest('share-sl-token-' || k, 'sha256'), 'hex')
     from unnest(array['g1', 'r1', 'e1', 'f1', 'unknown', 'capnew', 'o3new']) k;
