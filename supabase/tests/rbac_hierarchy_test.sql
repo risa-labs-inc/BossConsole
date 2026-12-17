@@ -103,7 +103,7 @@ select set_eq(
 );
 select set_eq(
     $$ select name from public.roles where id in (select public.get_grantable_role_ids('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')) $$,
-    $$ values ('admin'),('boss_admin'),('boss_plugin_admin'),('finance_admin'),('marketplace_reviewer'),('platform_ai_cap_manager'),('platform_chat_viewer'),('platform_viewer'),('user') $$,
+    $$ values ('admin'),('boss_admin'),('boss_plugin_admin'),('finance_admin'),('marketplace_reviewer'),('optimist-admin'),('platform_ai_cap_manager'),('platform_chat_viewer'),('platform_viewer'),('user') $$,
     'admin may grant every role'
 );
 
