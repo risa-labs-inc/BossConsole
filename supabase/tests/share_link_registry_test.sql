@@ -83,7 +83,7 @@ select is((select provolatile::text from pg_proc where oid = 'public.share_link_
 set local role anon;
 select throws_ok($q$ select public.share_link_register(pg_temp.h('g1'), 'group', 'x-max', 't') $q$, '42501', null,
     'anon cannot register');
-select throws_ok($q$ select public.share_link_admit(pg_temp.h('g1'), 'vic@share-sl.test') $q$, '42501', null,
+select throws_ok($q$ select public.share_link_admit_group(pg_temp.h('g1'), 'vic@share-sl.test') $q$, '42501', null,
     'anon cannot admit');
 select throws_ok($q$ select public.share_link_admitted(pg_temp.h('g1')) $q$, '42501', null, 'anon cannot ask admitted');
 select throws_ok($q$ select 1 from public.share_links $q$, '42501', null, 'anon cannot read share_links');
@@ -190,7 +190,7 @@ reset role;
 -- ---- admit ----
 select pg_temp.as_user('a1');
 set local role authenticated;
-select is(public.share_link_admit(pg_temp.h('g1'), '  VIC@Share-SL.test '),
+select is(public.share_link_admit_group(pg_temp.h('g1'), '  VIC@Share-SL.test '),
     jsonb_build_object('ok', true, 'already', false, 'subject_id', pg_temp.u('b1')), 'owner admits vic (email case-insensitive)');
 reset role;
 select is((select row(status, requester_id = pg_temp.u('a1'), recipient_id = pg_temp.u('b1'), responded_at is not null)::text
@@ -203,15 +203,15 @@ select is((select uses from public.share_links where token_hash = pg_temp.h('g1'
 
 select pg_temp.as_user('a1');
 set local role authenticated;
-select is(public.share_link_admit(pg_temp.h('g1'), 'vic@share-sl.test'),
+select is(public.share_link_admit_group(pg_temp.h('g1'), 'vic@share-sl.test'),
     jsonb_build_object('ok', true, 'already', true, 'subject_id', pg_temp.u('b1')), 'admitting vic again is already');
-select is(public.share_link_admit(pg_temp.h('g1'), 'nobody@share-sl.test'), '{"ok":false,"error":"no_account"}'::jsonb,
+select is(public.share_link_admit_group(pg_temp.h('g1'), 'nobody@share-sl.test'), '{"ok":false,"error":"no_account"}'::jsonb,
     'unknown email is no_account');
-select is(public.share_link_admit(pg_temp.h('g1'), 'olivia@share-sl.test'), '{"ok":false,"error":"self"}'::jsonb,
+select is(public.share_link_admit_group(pg_temp.h('g1'), 'olivia@share-sl.test'), '{"ok":false,"error":"self"}'::jsonb,
     'the owner cannot admit themselves');
-select is(public.share_link_admit(pg_temp.h('g1'), 'vera@share-sl.test'), '{"ok":false,"error":"peer_revoked"}'::jsonb,
+select is(public.share_link_admit_group(pg_temp.h('g1'), 'vera@share-sl.test'), '{"ok":false,"error":"peer_revoked"}'::jsonb,
     'a revoked peer link is not overridden');
-select is(public.share_link_admit(pg_temp.h('g1'), 'vito@share-sl.test'),
+select is(public.share_link_admit_group(pg_temp.h('g1'), 'vito@share-sl.test'),
     jsonb_build_object('ok', true, 'already', false, 'subject_id', pg_temp.u('b5')), 'a pending peer request is accepted by admit');
 reset role;
 select is((select uses from public.share_links where token_hash = pg_temp.h('g1')), 2,
@@ -224,7 +224,7 @@ select is((select count(*)::int from public.share_link_admissions where subject_
 
 select pg_temp.as_user('a1');
 set local role authenticated;
-select is(public.share_link_admit(pg_temp.h('g1'), 'viv@share-sl.test'), '{"ok":false,"error":"full"}'::jsonb,
+select is(public.share_link_admit_group(pg_temp.h('g1'), 'viv@share-sl.test'), '{"ok":false,"error":"full"}'::jsonb,
     'cap of 2 reached: full');
 select is(public.share_link_admit(pg_temp.h('f1'), 'viv@share-sl.test'),
     jsonb_build_object('ok', true, 'already', false, 'subject_id', pg_temp.u('b6')), 'declined peer link is accepted by admit');
