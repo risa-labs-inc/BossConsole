@@ -428,4 +428,3 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.fluck_a2a_consume_ticket(text, text, boolean) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.fluck_a2a_consume_ticket(text, text, boolean) TO authenticated;
-
