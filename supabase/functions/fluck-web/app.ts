@@ -258,7 +258,7 @@ app.get("/api/instances", async (ctx) => {
     return jsonResponse({ error: "upstream" }, 502, result.setCookies)
   }
   const rows = await resp.json().catch(() => null)
-  const instances = Array.isArray(rows) ? await Promise.all(rows.filter(isInstanceRow).map(publicInstance)) : []
+  const instances = Array.isArray(rows) ? await Promise.all(withoutRelayTwins(rows.filter(isInstanceRow)).map(publicInstance)) : []
 
   const existing = cookieToken(ctx.req.header("cookie") ?? null, csrfCookieName(secure))
   const csrf = existing && CSRF_RE.test(existing) ? existing : newCsrfToken()
@@ -691,6 +691,16 @@ export function isInstanceRow(row: unknown): row is InstanceRow {
     typeof r.label === "string" && typeof r.agent_name === "string" &&
     typeof r.endpoint_url === "string" && httpsOrigin(r.endpoint_url) !== null &&
     typeof r.last_seen_at === "string" && typeof r.online === "boolean"
+}
+
+/** Hide only the bare relay row with the twin's exact agent name and normalized origin. */
+function withoutRelayTwins(rows: InstanceRow[]): InstanceRow[] {
+  const twins = new Map(rows.filter((r) => r.instance_id.toLowerCase().endsWith("-max"))
+    .map((r) => [r.instance_id.toLowerCase().slice(0, -4), r]))
+  return rows.filter((r) => {
+    const twin = twins.get(r.instance_id.toLowerCase())
+    return !twin || twin.agent_name !== r.agent_name || httpsOrigin(twin.endpoint_url) !== httpsOrigin(r.endpoint_url)
+  })
 }
 
 /**
