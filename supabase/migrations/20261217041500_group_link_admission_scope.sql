@@ -1,6 +1,6 @@
 -- Group Join is a scoped grant. Requires Max's durable reservation flow before this RPC.
 -- This migration changes no accepted direct peer's existing Operate policy.
--- Deploy compatible Max before enabling hosted Join; old broad admission is disabled here.
+-- Deploy compatible front door/platform/Max before enabling hosted Join; legacy group admission fails closed.
 ALTER TABLE public.fluck_peer_links ADD COLUMN IF NOT EXISTS origin text NOT NULL DEFAULT 'direct';
 ALTER TABLE public.fluck_peer_links ADD CONSTRAINT fluck_peer_links_origin_check CHECK (origin IN ('direct', 'group_link'));
 
@@ -48,8 +48,7 @@ END;
 $$;
 
 
-DROP FUNCTION IF EXISTS public.fluck_peer_list(text);
-CREATE FUNCTION public.fluck_peer_list(p_from_instance text DEFAULT NULL)
+CREATE OR REPLACE FUNCTION public.fluck_peer_list(p_from_instance text DEFAULT NULL)
 RETURNS TABLE (
     user_id uuid, email text, same_user boolean, instance_id text, label text, agent_name text,
     endpoint_url text, online boolean, owner_active_at timestamptz,
@@ -311,7 +310,7 @@ REVOKE ALL ON FUNCTION public.share_link_admit_group(text,text) FROM PUBLIC, ano
 GRANT EXECUTE ON FUNCTION public.share_link_admit_group(text,text) TO authenticated;
 COMMENT ON FUNCTION public.share_link_admit_group(text,text) IS
     'Group-only, idempotent registry admission after durable hub capacity reservation. New peer grants use group_link '
-    'scope (read-only direct asks, authenticated group envelopes); independently accepted direct peers retain their scope. '
+    'scope (authenticated group envelopes only; no direct asks or task verbs); independently accepted direct peers retain their scope. '
     'Existing successful admissions replay after expiry/revocation to settle uncertain local commits.';
 
 -- An explicit direct request acceptance retains its existing broader consent semantics.
@@ -341,3 +340,92 @@ $$;
 REVOKE ALL ON FUNCTION public.fluck_peer_respond(uuid,boolean) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.fluck_peer_respond(uuid,boolean) TO authenticated;
 REVOKE ALL ON FUNCTION public.fluck_a2a_relation(uuid,uuid,text,text) FROM PUBLIC, anon, authenticated;
+
+-- Older receiving Max builds must not authenticate a group-only relationship as ordinary
+-- read-only peer access. The new receiver explicitly acknowledges envelope enforcement.
+-- No default argument: PostgREST selects an exact signature by the request keys.
+CREATE OR REPLACE FUNCTION public.fluck_a2a_consume_ticket(p_ticket text, p_instance_id text)
+RETURNS TABLE (user_id uuid, email text, instance_id text, same_user boolean, source text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+#variable_conflict use_column
+DECLARE
+    actor uuid := auth.uid();
+    from_user uuid;
+    from_instance text;
+    from_kind text;
+    my_kind text;
+    rel text;
+BEGIN
+    IF actor IS NULL OR p_instance_id IS NULL OR p_ticket IS NULL
+       OR p_ticket !~ '^[A-Za-z0-9_-]{43}$' THEN
+        RAISE EXCEPTION 'ticket_invalid' USING ERRCODE = 'P0001';
+    END IF;
+    UPDATE public.fluck_a2a_tickets t SET used_at = now()
+        WHERE t.ticket_hash = pg_catalog.encode(extensions.digest(p_ticket, 'sha256'), 'hex')
+          AND t.used_at IS NULL
+          AND t.expires_at > now()
+          AND t.target_user = actor
+          AND t.target_instance = p_instance_id
+        RETURNING t.issuer_id, t.issuer_instance INTO from_user, from_instance;
+    IF from_user IS NULL THEN
+        RAISE EXCEPTION 'ticket_invalid' USING ERRCODE = 'P0001';
+    END IF;
+    SELECT i.agent_kind INTO from_kind FROM public.fluck_web_instances i
+        WHERE i.user_id = from_user AND i.instance_id = from_instance;
+    SELECT i.agent_kind INTO my_kind FROM public.fluck_web_instances i
+        WHERE i.user_id = actor AND i.instance_id = p_instance_id;
+    rel := public.fluck_a2a_relation(from_user, actor, from_kind, my_kind);
+    IF rel IS NULL OR rel = 'group_link' THEN
+        RAISE EXCEPTION 'ticket_invalid' USING ERRCODE = 'P0001';
+    END IF;
+    RETURN QUERY
+        SELECT u.id, u.email::text, from_instance, (from_user = actor), rel
+        FROM auth.users u WHERE u.id = from_user;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.fluck_a2a_consume_ticket(text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.fluck_a2a_consume_ticket(text, text) TO authenticated;
+
+
+CREATE OR REPLACE FUNCTION public.fluck_a2a_consume_ticket(p_ticket text, p_instance_id text, p_group_envelopes boolean)
+RETURNS TABLE (user_id uuid, email text, instance_id text, same_user boolean, source text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+#variable_conflict use_column
+DECLARE
+    actor uuid := auth.uid();
+    from_user uuid;
+    from_instance text;
+    from_kind text;
+    my_kind text;
+    rel text;
+BEGIN
+    IF p_group_envelopes IS DISTINCT FROM true OR actor IS NULL OR p_instance_id IS NULL OR p_ticket IS NULL
+       OR p_ticket !~ '^[A-Za-z0-9_-]{43}$' THEN
+        RAISE EXCEPTION 'ticket_invalid' USING ERRCODE = 'P0001';
+    END IF;
+    UPDATE public.fluck_a2a_tickets t SET used_at = now()
+        WHERE t.ticket_hash = pg_catalog.encode(extensions.digest(p_ticket, 'sha256'), 'hex')
+          AND t.used_at IS NULL
+          AND t.expires_at > now()
+          AND t.target_user = actor
+          AND t.target_instance = p_instance_id
+        RETURNING t.issuer_id, t.issuer_instance INTO from_user, from_instance;
+    IF from_user IS NULL THEN
+        RAISE EXCEPTION 'ticket_invalid' USING ERRCODE = 'P0001';
+    END IF;
+    SELECT i.agent_kind INTO from_kind FROM public.fluck_web_instances i
+        WHERE i.user_id = from_user AND i.instance_id = from_instance;
+    SELECT i.agent_kind INTO my_kind FROM public.fluck_web_instances i
+        WHERE i.user_id = actor AND i.instance_id = p_instance_id;
+    rel := public.fluck_a2a_relation(from_user, actor, from_kind, my_kind);
+    IF rel IS NULL THEN
+        RAISE EXCEPTION 'ticket_invalid' USING ERRCODE = 'P0001';
+    END IF;
+    RETURN QUERY
+        SELECT u.id, u.email::text, from_instance, (from_user = actor), rel
+        FROM auth.users u WHERE u.id = from_user;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.fluck_a2a_consume_ticket(text, text, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.fluck_a2a_consume_ticket(text, text, boolean) TO authenticated;
+

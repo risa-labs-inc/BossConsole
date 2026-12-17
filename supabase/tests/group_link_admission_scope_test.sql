@@ -1,6 +1,6 @@
 -- Scope/commit contract for Max PR323. No deployment. Run with supabase test db.
 begin;
-select plan(18);
+select plan(28);
 insert into auth.users(id,email,email_confirmed_at) values
  ('e6170000-0000-4000-8000-000000000001','scope-owner@test.invalid',now()),
  ('e6170000-0000-4000-8000-000000000002','scope-new@test.invalid',now()),
@@ -43,5 +43,30 @@ update public.fluck_peer_links set status='pending' where recipient_id='e6170000
 select set_config('request.jwt.claim.sub','e6170000-0000-4000-8000-000000000005',true);
 select public.fluck_peer_respond((select id from public.fluck_peer_links where recipient_id='e6170000-0000-4000-8000-000000000005'),true);
 select is(public.fluck_a2a_relation('e6170000-0000-4000-8000-000000000001','e6170000-0000-4000-8000-000000000005','max','max'),'link','an explicit direct request acceptance retains direct semantics');
+-- Mixed-version receiver scope and mandatory explicit acknowledgement.
+insert into public.fluck_web_instances(user_id,instance_id,label,agent_name,endpoint_url) values
+ ('e6170000-0000-4000-8000-000000000001','scope-owner-max','Owner','Max','https://scope-owner.test.invalid'),
+ ('e6170000-0000-4000-8000-000000000002','scope-new-max','New','Max','https://scope-new.test.invalid'),
+ ('e6170000-0000-4000-8000-000000000003','scope-direct-max','Direct','Max','https://scope-direct.test.invalid');
+insert into public.fluck_a2a_tickets(ticket_hash,issuer_id,issuer_instance,target_user,target_instance,expires_at) values
+ (encode(extensions.digest(repeat('T',43),'sha256'),'hex'),'e6170000-0000-4000-8000-000000000001','scope-owner-max','e6170000-0000-4000-8000-000000000002','scope-new-max',now()+interval '1 minute'),
+ (encode(extensions.digest(repeat('U',43),'sha256'),'hex'),'e6170000-0000-4000-8000-000000000001','scope-owner-max','e6170000-0000-4000-8000-000000000002','scope-new-max',now()+interval '1 minute'),
+ (encode(extensions.digest(repeat('V',43),'sha256'),'hex'),'e6170000-0000-4000-8000-000000000001','scope-owner-max','e6170000-0000-4000-8000-000000000003','scope-direct-max',now()+interval '1 minute'),
+ (encode(extensions.digest(repeat('W',43),'sha256'),'hex'),'e6170000-0000-4000-8000-000000000001','scope-owner-max','e6170000-0000-4000-8000-000000000002','scope-new-max',now()+interval '1 minute');
+select set_config('request.jwt.claim.sub','e6170000-0000-4000-8000-000000000002',true);
+select throws_ok($q$select * from public.fluck_a2a_consume_ticket(repeat('T',43),'scope-new-max')$q$,'P0001','ticket_invalid','old receivers refuse group grants');
+select ok((select used_at is null from public.fluck_a2a_tickets where ticket_hash=encode(extensions.digest(repeat('T',43),'sha256'),'hex')),'legacy refusal does not consume the ticket');
+select is((select source from public.fluck_a2a_consume_ticket(repeat('T',43),'scope-new-max',true)),'group_link','new receiver explicitly acknowledges scope');
+select throws_ok($q$select * from public.fluck_a2a_consume_ticket(repeat('T',43),'scope-new-max',true)$q$,'P0001','ticket_invalid','new ticket remains one use');
+select throws_ok($q$select * from public.fluck_a2a_consume_ticket(repeat('U',43),'scope-new-max',false)$q$,'P0001','ticket_invalid','false acknowledgement fails closed');
+select throws_ok($q$select * from public.fluck_a2a_consume_ticket(repeat('U',43),'scope-new-max',null)$q$,'P0001','ticket_invalid','null acknowledgement fails closed');
+select set_config('request.jwt.claim.sub','e6170000-0000-4000-8000-000000000003',true);
+select is((select source from public.fluck_a2a_consume_ticket(repeat('V',43),'scope-direct-max')),'link','legacy direct redemption is preserved');
+update public.fluck_peer_links set status='revoked' where recipient_id='e6170000-0000-4000-8000-000000000002';
+select set_config('request.jwt.claim.sub','e6170000-0000-4000-8000-000000000002',true);
+select throws_ok($q$select * from public.fluck_a2a_consume_ticket(repeat('W',43),'scope-new-max',true)$q$,'P0001','ticket_invalid','a ticket minted before revocation cannot restore access');
+select is((select pronargdefaults::int from pg_proc where oid='public.fluck_a2a_consume_ticket(text,text,boolean)'::regprocedure),0,'scoped overload has no defaults or ambiguous omitted flag');
+select ok(not has_function_privilege('anon','public.fluck_a2a_consume_ticket(text,text,boolean)','EXECUTE'),'anonymous cannot redeem scoped tickets');
+
 select * from finish();
 rollback;
