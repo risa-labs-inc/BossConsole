@@ -78,7 +78,13 @@ Deno.test("anthropic: system, developer, images and max_tokens translate", () =>
   // Always-thinking models stream a summarized display; unknown models get no thinking field.
   assertEquals(out.thinking, { type: "adaptive", display: "summarized" })
   for (
-    const id of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"]
+    const id of [
+      "claude-opus-5-6",
+      "claude-sonnet-5-6",
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-fable-5-1",
+    ]
   ) {
     assertEquals(
       body({ messages: [{ role: "user", content: "x" }] }, { ...model, upstream_model: id })

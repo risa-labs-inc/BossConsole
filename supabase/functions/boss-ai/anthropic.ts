@@ -13,8 +13,10 @@ export const ANTHROPIC_VERSION = "2023-06-01"
 // Unlisted models get no `thinking` field at all: on models where thinking is optional it would
 // switch it on.
 const ALWAYS_THINKS = new Set([
+  "claude-opus-5-6",
   "claude-opus-5-5",
   "claude-opus-5",
+  "claude-sonnet-5-6",
   "claude-sonnet-5-5",
   "claude-sonnet-5",
   "claude-haiku-5-5",
@@ -473,7 +475,7 @@ function toolChoice(choice: unknown, parallel: unknown): Obj | undefined {
   let out: Obj | undefined
   if (choice === "auto") out = { type: "auto" }
   else if (choice === "none") return { type: "none" }
-  // Opus 5.5 / Sonnet 5.5 reject forced `any`/`tool`: required and named choices stay `auto`.
+  // Opus 5.5+ / Sonnet 5.5+ (5.6 included) reject forced `any`/`tool`: required and named choices stay `auto`.
   else if (choice) out = { type: "auto" }
   if (parallel === false) out = { ...(out ?? { type: "auto" }), disable_parallel_tool_use: true }
   return out
