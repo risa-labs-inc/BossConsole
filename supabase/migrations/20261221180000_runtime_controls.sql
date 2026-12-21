@@ -180,6 +180,9 @@ BEGIN
 END;
 $$;
 
+-- The public routine DDL trigger clears anonymous access on replacement. Restore the existing catalog ACL.
+GRANT EXECUTE ON FUNCTION public.marketplace_get(text, text) TO anon, authenticated, service_role;
+
 -- Preserve platform checks from 20261116200000_marketplace_auto_install.sql
 CREATE OR REPLACE FUNCTION public.marketplace_bundle_access(p_user uuid, p_version_id uuid)
 RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
