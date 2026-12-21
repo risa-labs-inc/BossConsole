@@ -13,6 +13,16 @@
  * Known gap: JSON `1.0` for schema is accepted here (JavaScript cannot tell it from 1); kotlinx's intOrNull refuses it.
  */
 import { BundleError } from "./manifest.ts";
+import {
+  checkSceneCss,
+  checkSceneHtml,
+  checkSceneJs,
+  checkThemeCss,
+  MAX_CSS,
+  MAX_SCENE_CSS,
+  MAX_SCENE_HTML,
+  MAX_SCENE_JS,
+} from "./style.ts";
 
 const fail = (message: string): never => {
   throw new BundleError("invalid_theme", message);
@@ -386,6 +396,10 @@ export interface ThemePackage {
   preview: { light: Tones; dark: Tones };
   fonts: Record<string, string>;
   art: string | null;
+  /** "theme.css" when the package brings its own stylesheet. */
+  css: string | null;
+  /** The sandboxed scene the package brings, if any. */
+  scene: ThemeScene | null;
 }
 
 function scheme(e: unknown, which: string): Record<string, string> {
@@ -454,6 +468,8 @@ export function parseTheme(
     "fonts",
     "art",
     "preview",
+    "css",
+    "scene",
   ], "theme");
   if (root.schema !== 1) fail("schema must be 1.");
   const id = str(root, "id");
@@ -558,6 +574,8 @@ export function parseTheme(
       }
     }
   }
+  const css = themeCss(root, files);
+  const scene = parseScene(root.scene, files);
   return {
     id: id!,
     name: name!,
@@ -572,5 +590,106 @@ export function parseTheme(
     preview: { light: tones(preview.light, "light"), dark: tones(preview.dark, "dark") },
     fonts,
     art,
+    css,
+    scene,
   };
+}
+
+/** What a scene may ask the host to tell it (ThemePackage.CONTEXT). Nothing here is about the person or the chat. */
+export const SCENE_CONTEXT = ["time", "weather"];
+
+/** The optional `css`: the theme's own stylesheet, checked by the same grammar Max uses. */
+function themeCss(root: Obj, files: Map<string, Uint8Array>): string | null {
+  if (!("css" in root)) return null;
+  const path = str(root, "css");
+  if (path === null) return fail('css must be "theme.css".');
+  if (path !== "theme.css") fail("css: the only stylesheet is theme.css.");
+  const text = fileText(files, path, MAX_CSS, "css");
+  try {
+    checkThemeCss(text);
+  } catch (e) {
+    fail(`theme.css was refused: ${(e as Error).message}`);
+  }
+  return path;
+}
+
+export interface ThemeScene {
+  entry: string;
+  html: string | null;
+  css: string | null;
+  context: string[];
+  fps: number;
+}
+
+/** The optional `scene` section: its files must be in the bundle, and each one is checked before it is kept. */
+function parseScene(e: unknown, files: Map<string, Uint8Array>): ThemeScene | null {
+  if (e === undefined) return null;
+  if (!isObj(e)) return fail("scene must be an object.");
+  only(e, ["entry", "html", "css", "context", "fps"], "scene");
+  const entry = str(e, "entry");
+  if (entry === null) fail('scene.entry is required: "scene.js".');
+  if (entry !== "scene.js") fail("scene.entry: the only script is scene.js.");
+  try {
+    checkSceneJs(fileText(files, "scene.js", MAX_SCENE_JS, "scene.entry"));
+  } catch (err) {
+    fail((err as Error).message);
+  }
+  let html: string | null = null;
+  if ("html" in e) {
+    html = str(e, "html");
+    if (html !== "scene.html") fail("scene.html: the only markup file is scene.html.");
+    try {
+      checkSceneHtml(fileText(files, html!, MAX_SCENE_HTML, "scene.html"));
+    } catch (err) {
+      fail(`scene.html was refused: ${(err as Error).message}`);
+    }
+  }
+  let sceneCss: string | null = null;
+  if ("css" in e) {
+    sceneCss = str(e, "css");
+    if (sceneCss !== "scene.css") fail("scene.css: the only stylesheet is scene.css.");
+    try {
+      checkSceneCss(fileText(files, sceneCss!, MAX_SCENE_CSS, "scene.css"));
+    } catch (err) {
+      fail(`scene.css was refused: ${(err as Error).message}`);
+    }
+  }
+  const context: string[] = [];
+  if ("context" in e) {
+    const c = e.context;
+    if (!Array.isArray(c)) return fail("scene.context must be a list.");
+    if (c.length > SCENE_CONTEXT.length) {
+      fail(`scene.context: ${SCENE_CONTEXT.join(", ")}.`);
+    }
+    for (const v of c) {
+      if (typeof v !== "string" || !SCENE_CONTEXT.includes(v)) {
+        fail(`scene.context: only ${SCENE_CONTEXT.join(", ")}.`);
+      }
+      if (!context.includes(v as string)) context.push(v as string);
+    }
+  }
+  let fps = 30;
+  if ("fps" in e) {
+    const f = e.fps;
+    if (typeof f === "number" && Number.isInteger(f)) fps = f;
+    if (fps < 1 || fps > 60 || typeof f !== "number") fail("scene.fps: 1 to 60.");
+  }
+  return { entry: entry!, html, css: sceneCss, context, fps };
+}
+
+/** One of the package's own files, as UTF-8 text, within its cap. */
+function fileText(
+  files: Map<string, Uint8Array>,
+  path: string,
+  max: number,
+  what: string,
+): string {
+  const bytes = files.get(path);
+  if (!bytes) return fail(`${what}: ${path} is not in the theme.`);
+  if (bytes.length > max) fail(`${path} is larger than ${max / 1024} KB.`);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return fail(`${path} is not UTF-8 text.`);
+  }
 }
