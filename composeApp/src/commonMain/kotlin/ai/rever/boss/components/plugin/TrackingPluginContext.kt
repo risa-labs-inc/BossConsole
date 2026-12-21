@@ -312,7 +312,27 @@ class TrackingPluginContext(
     override val tabRegistry: TabRegistry get() = _tabRegistry
     override val pluginScope: CoroutineScope get() = delegate.pluginScope
     override val sandbox: PluginSandboxRef? get() = delegate.sandbox
-    override val browserService: BrowserService? get() = delegate.browserService
+    override val browserService: BrowserService? get() = delegate.browserService?.let(::tabAudioServiceOver)
+
+    private val tabAudioLock = Any()
+    private var tabAudioService: Pair<BrowserService, TabAudioBrowserService>? = null
+
+    /** [service] itself, except for the few plugins that may record a tab they opened. */
+    private fun tabAudioServiceOver(service: BrowserService): BrowserService {
+        if (!mayRecordTabAudio(pluginId)) return service
+        return synchronized(tabAudioLock) {
+            tabAudioService?.takeIf { it.first === service }?.second
+                ?: TabAudioBrowserService(service, pluginId, manifest?.displayName ?: pluginId).also {
+                    tabAudioService?.second?.shutDown()
+                    tabAudioService = service to it
+                }
+        }
+    }
+
+    private fun stopTabAudio() {
+        synchronized(tabAudioLock) { tabAudioService.also { tabAudioService = null } }?.second?.shutDown()
+    }
+
     override val manifest: PluginManifest? get() = pluginManifest ?: delegate.manifest
 
     // Service providers - delegate to underlying context
@@ -558,6 +578,9 @@ class TrackingPluginContext(
      */
     fun unregisterAll() {
         println("[TrackingPluginContext] unregisterAll called for plugin: $pluginId")
+
+        // First, so nothing below can fail and leave a plugin that is going away recording.
+        stopTabAudio()
 
         // Unregister all panels
         val panels = tracker.getPanelsForPlugin(pluginId)

@@ -137,4 +137,23 @@ interface BrowserService {
 
     /** List the persistent named profiles this service manages. */
     fun listProfiles(): List<BrowserProfileInfo> = emptyList()
+
+    // ---- Optional tab audio capture ----
+
+    /**
+     * True when this host can record a tab's sound for the calling plugin. False on hosts that
+     * predate [startTabAudioCapture], and for every plugin the host does not allow to record.
+     */
+    val supportsTabAudioCapture: Boolean get() = false
+
+    /**
+     * Start recording the sound of [handle], and of nothing else.
+     *
+     * Only for a browser this plugin created through this service with both
+     * [BrowserConfig.allowTabAudioCapture] and [BrowserConfig.ephemeralProfile] set, one capture
+     * at a time. The people being recorded must have been told BEFORE this is called.
+     *
+     * @return the running capture, or null if it is not supported, not allowed or did not start
+     */
+    suspend fun startTabAudioCapture(handle: BrowserHandle): TabAudioCapture? = null
 }

@@ -2900,7 +2900,8 @@ object FluckEngine {
      * dispatch to the AWT layer, which is the keymap's single source of truth.
      *
      * Window-owned browsers suppress key events while their AWT window is inactive, except
-     * a one-shot matching key dispatched by authenticated, window-scoped application control.
+     * a one-shot matching key dispatched by authenticated, window-scoped application control, or
+     * the F13 with which [TabAudioWaker] lets a recorded page play its sound.
      *
      * @param ownerWindowId stable owner used for focus gating and shortcut dispatch; null preserves
      * legacy behavior for the old unscoped browser helper.

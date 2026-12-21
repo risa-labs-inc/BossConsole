@@ -5,7 +5,7 @@ import ai.rever.boss.components.bars.horizontal.BossTitleBar
 import ai.rever.boss.components.bars.horizontal.BossTopBar
 import ai.rever.boss.components.bars.horizontal.BottomBarHolds
 import ai.rever.boss.components.bars.horizontal.LocalBottomBarHolds
-import ai.rever.boss.components.bars.horizontal.setupKeepsBottomBarVisible
+import ai.rever.boss.components.bars.horizontal.statusKeepsBottomBarVisible
 import ai.rever.boss.components.bars.isBarVisible
 import ai.rever.boss.components.bars.vertical.BossLeftSideBar
 import ai.rever.boss.components.bars.vertical.BossRightSideBar
@@ -281,7 +281,7 @@ internal fun BossAppScaffold(
     appearance: WindowAppearanceSettings,
     onToggleMaximize: (() -> Unit)?,
 ) {
-    val setupNeedsBottomBar = setupKeepsBottomBarVisible()
+    val statusNeedsBottomBar = statusKeepsBottomBarVisible()
     // Per window: a dialog open from one window's bar must not hold another window's.
     val bottomBarHolds = remember { BottomBarHolds() }
     val coroutineScope = state.coroutineScope
@@ -957,7 +957,7 @@ internal fun BossAppScaffold(
                 AnimatedVisibility(
                     visible =
                         shouldShowBottomBar(
-                            heldVisible = setupNeedsBottomBar || bottomBarHolds.active,
+                            heldVisible = statusNeedsBottomBar || bottomBarHolds.active,
                             configuredVisible = appearance.showBottomBar,
                             focusModeRevealed = reveal.showBottomBar,
                         ),

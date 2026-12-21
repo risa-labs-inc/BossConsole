@@ -282,6 +282,9 @@ fun BossRightBottomBar() {
         )
     }
 
+    // A tab being recorded for a plugin, and the way to stop it.
+    TabAudioRecordingStatusItem()
+
     // Live download/update progress, and the way into the download dialog. Ahead of
     // the performance indicator so a transfer sits next to the plugin status items
     // it used to be one of, rather than at the far edge of the bar.
