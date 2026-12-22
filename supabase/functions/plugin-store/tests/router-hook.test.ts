@@ -5,6 +5,7 @@ import type { PluginStoreContext } from "../types/context.ts"
 import admin from "../routes/admin.ts"
 import apiKeys from "../routes/api-keys.ts"
 import browse from "../routes/browse.ts"
+import candidate from "../routes/candidate.ts"
 import publish from "../routes/publish.ts"
 import rating from "../routes/rating.ts"
 import { resetRateLimits } from "../utils/rate-limit.ts"
@@ -56,6 +57,7 @@ const cases: { router: string; app: OpenAPIHono<{ Variables: PluginStoreContext 
   { router: "admin", app: mount(admin), request: post("/admin/test.plugin/publish", { published: "yes" }), field: "published" },
   { router: "api-keys", app: mount(apiKeys), request: post("/api-keys", { name: "", scopes: ["publish"] }), field: "name" },
   { router: "publish", app: mount(publish), request: post("/github", { githubUrl: "not a url" }), field: "githubUrl" },
+  { router: "candidate", app: mount(candidate), request: post("/candidate", { pluginId: "test.plugin", version: "v1" }), field: "version" },
 ]
 
 for (const { router, app, request, field } of cases) {
@@ -81,5 +83,5 @@ Deno.test("every router is built by newRouter, so none falls back to the validat
     assert(!source.includes("new OpenAPIHono"), `${entry.name} constructs OpenAPIHono directly; use newRouter()`)
     if (source.includes("newRouter()")) routers.push(entry.name)
   }
-  assertEquals(routers.sort(), ["admin.ts", "api-keys.ts", "browse.ts", "download.ts", "publish.ts", "rating.ts"])
+  assertEquals(routers.sort(), ["admin.ts", "api-keys.ts", "browse.ts", "candidate.ts", "download.ts", "publish.ts", "rating.ts"])
 })

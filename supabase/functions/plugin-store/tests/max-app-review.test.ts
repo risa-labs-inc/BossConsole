@@ -54,6 +54,8 @@ class FakeDb {
   testers = new Set<string>([TESTER])
   reviewers = new Set<string>([REVIEWER])
   storage = new Map<string, Uint8Array>()
+  /** Release hooks sent to the provisioner. */
+  hooks: Row[] = []
 
   client(): SupabaseClient {
     // deno-lint-ignore no-this-alias
@@ -217,6 +219,10 @@ function withStorageFetch<T>(db: FakeDb, fn: () => Promise<T>): Promise<T> {
   const original = globalThis.fetch
   globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input)
+    if (url === "https://core.test/releases/hook") {
+      db.hooks.push(JSON.parse(String(init?.body)))
+      return Promise.resolve(new Response(null, { status: 202 }))
+    }
     const path = url.replace("https://storage.test/", "")
     const body = db.storage.get(path)
     if (!body) return Promise.resolve(new Response("missing", { status: 404 }))
@@ -399,6 +405,37 @@ Deno.test("finalize: a plain plugin jar carrying META-INF/max-app/ is refused; o
   assertEquals(ok.status, 200, await ok.clone().text())
   assertEquals(plain.versions[0].review_status, "approved")
   assert(typeof plain.versions[0].signature === "string")
+})
+
+Deno.test("finalize: a stable plugin version is announced to the provisioner; beta and a Max app are not", async () => {
+  Deno.env.set("PLUGIN_STORE_WEBHOOK_URL", "https://core.test/releases/hook")
+  Deno.env.set("PLUGIN_STORE_WEBHOOK_SECRET", "test-secret-0123456789-0123456789-ab")
+  try {
+    const appFiles = ["META-INF/max-app/", "META-INF/max-app/app.json", "META-INF/max-app/index.html", "META-INF/max-app/SKILL.md", "META-INF/max-app/icon.svg"]
+    const plainJar = await sampleVariant(Object.fromEntries(appFiles.map((n) => [n, null])))
+    for (const [kind, channel, jar] of [["plugin", "stable", plainJar], ["plugin", "beta", plainJar], ["max-app", "stable", sampleJar()]] as const) {
+      const db = appDb([{ version: "1.0.0", sha256: "pending", jar_size: 0, channel, review_status: kind === "max-app" ? "pending_review" : "approved" }])
+      db.plugins[0].kind = kind
+      db.storage.set(db.versions[0].jar_path as string, jar)
+      const sha256 = await sha256Hex(jar)
+      const res = await withStorageFetch(db, async () => {
+        const answer = await mount(db).request("/version/finalize", {
+          method: "POST",
+          headers: { ...bearer(AUTHOR, { user_permissions: ["plugins.create"] }), "Content-Type": "application/json" },
+          body: JSON.stringify({ versionId: db.versions[0].id, sha256, jarSize: jar.length }),
+        })
+        await new Promise((r) => setTimeout(r, 5)) // the hook leaves after the response
+        return answer
+      })
+      assertEquals(res.status, 200, await res.clone().text())
+      assertEquals(db.hooks, kind === "plugin" && channel === "stable"
+        ? [{ v: 1, kind: "publish", plugin: SAMPLE_PLUGIN_ID, version: "1.0.0", sha256, hotfix: false }]
+        : [])
+    }
+  } finally {
+    Deno.env.delete("PLUGIN_STORE_WEBHOOK_URL")
+    Deno.env.delete("PLUGIN_STORE_WEBHOOK_SECRET")
+  }
 })
 
 // ----------------------------------------------------------------------------

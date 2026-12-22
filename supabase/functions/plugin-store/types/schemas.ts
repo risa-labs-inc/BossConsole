@@ -363,6 +363,81 @@ export const PublishFromGitHubMetadataResponseSchema = z.object({
 })
 
 // ============================================================================
+// Release Candidate Schemas
+// ============================================================================
+
+const Sha256Schema = z.string().regex(/^[0-9a-fA-F]{64}$/, 'sha256 must be a 64-character hex string')
+  .transform((s) => s.toLowerCase())
+
+export const CandidateStateSchema = z.enum(['uploading', 'ready', 'promoted', 'withdrawn'])
+
+export const CreateCandidateRequestSchema = z.object({
+  pluginId: z.string().min(3).max(100).regex(/^[a-z0-9.-]+$/i),
+  version: z.string().max(40).regex(/^\d+\.\d+\.\d+$/, 'Version must be in semver format (e.g., 1.0.0)'),
+  sha256: Sha256Schema,
+  // The bucket's own limit; checked here so CI learns it before it uploads.
+  jarSize: z.number().int().positive().max(50 * 1024 * 1024),
+  repo: z.string().max(200).regex(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/, 'repo must be owner/name'),
+  commit: z.string().regex(/^[0-9a-f]{40}$/, 'commit must be a full lower-case commit SHA'),
+  /** The merge commit's time, epoch ms. Passed on to the provisioner as the start of the rollout clock. */
+  mergedAt: z.number().int().positive().max(8_640_000_000_000_000).optional()
+})
+
+export const CandidateIdParamSchema = z.object({ candidateId: z.string().uuid() })
+
+export const ListCandidatesQuerySchema = z.object({
+  pluginId: z.string().min(1).max(100),
+  state: CandidateStateSchema.optional().default('ready')
+})
+
+export const PromoteCandidateRequestSchema = z.object({
+  sha256: Sha256Schema,
+  changelog: z.string().max(5000).optional().default('')
+})
+
+export const WithdrawCandidateRequestSchema = z.object({
+  reason: z.enum(['tests_failed', 'build_failed', 'superseded', 'cancelled', 'manual'])
+})
+
+export const CandidateStateResponseSchema = z.object({
+  success: z.literal(true),
+  candidateId: z.string().uuid(),
+  state: CandidateStateSchema,
+  /** Create, while the jar is still to be uploaded: PUT it here. */
+  uploadUrl: z.string().optional(),
+  sha256: z.string().optional(),
+  expiresAt: z.string().nullable().optional(),
+  version: z.string().optional(),
+  versionId: z.string().nullable().optional()
+})
+
+export const CandidateSchema = z.object({
+  candidateId: z.string().uuid(),
+  pluginId: z.string(),
+  version: z.string(),
+  sha256: z.string(),
+  jarSize: z.number(),
+  repo: z.string(),
+  commit: z.string(),
+  state: CandidateStateSchema,
+  createdAt: z.string(),
+  readyAt: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+  /** Signed, valid one hour. Only for a ready or promoted candidate, and only when reading one. */
+  downloadUrl: z.string().optional()
+})
+
+export const CandidateResponseSchema = z.object({ success: z.literal(true), candidate: CandidateSchema })
+export const CandidateListResponseSchema = z.object({ success: z.literal(true), candidates: z.array(CandidateSchema) })
+
+/** `code` is what callers branch on; a request that fails its schema answers 400 without one. */
+export const CandidateErrorSchema = z.object({
+  success: z.literal(false).optional(),
+  error: z.string(),
+  code: z.string().optional()
+})
+
+// ============================================================================
 // Common Schemas
 // ============================================================================
 
