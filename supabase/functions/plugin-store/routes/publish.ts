@@ -53,6 +53,7 @@ import {
   validateDeclaredPermissions,
 } from "../utils/permissions.ts"
 import { newRouter } from "../utils/router.ts"
+import { sendPlainPublishHook } from "../utils/webhook.ts"
 
 const publish = newRouter()
 
@@ -662,6 +663,10 @@ publish.openapi(finalizeVersionRoute, async (ctx) => {
 
     // Finalize version
     await finalizeVersion(supabase, body.versionId, computedSha256, observedBytes, plugin.pluginId, version.version)
+    // Only stable is a release; beta and test never become latest.
+    if ((version.channel ?? 'stable') === 'stable') {
+      sendPlainPublishHook(plugin.pluginId, version.version, computedSha256)
+    }
 
     // Log API key usage if applicable
     if (user.apiKeyId) {
@@ -937,6 +942,7 @@ publish.openapi(publishFromGitHubRoute, async (ctx) => {
     // stored on the row (destructured from the GitHub release) — that is what
     // the download route returns and the host verifies in the anchor.
     await finalizeVersion(supabase, versionResult.id, sha256, jarSize, manifest.pluginId, version)
+    sendPlainPublishHook(manifest.pluginId, version, sha256)
 
     // Log API key usage if applicable
     if (user.apiKeyId) {
@@ -1284,6 +1290,7 @@ publish.openapi(publishFromGitHubMetadataRoute, async (ctx) => {
       manifest.pluginId,
       version
     )
+    sendPlainPublishHook(manifest.pluginId, version, computedSha256)
 
     // Log API key usage
     if (user.apiKeyId) {

@@ -22,6 +22,14 @@
  * - GET  /plugin-store/doc             - Swagger UI documentation
  * - GET  /plugin-store/openapi         - OpenAPI specification (JSON)
  *
+ * Release candidates (API key with the publish scope; the two reads also take the provisioner's HMAC signature):
+ * - POST /plugin-store/candidate                 - Create a candidate, get its upload URL
+ * - POST /plugin-store/candidate/:id/ready       - Verify the uploaded jar
+ * - POST /plugin-store/candidate/:id/promote     - Publish exactly these bytes as a stable version
+ * - POST /plugin-store/candidate/:id/withdraw    - Discard it (the tests failed)
+ * - GET  /plugin-store/candidate?pluginId=       - List a plugin's candidates
+ * - GET  /plugin-store/candidate/:id             - Read one, with a download URL
+ *
  * API Key Routes (requires JWT auth, not API keys):
  * - POST   /plugin-store/api-keys      - Create a new API key
  * - GET    /plugin-store/api-keys      - List user's API keys (masked)
@@ -52,6 +60,7 @@ import rating from "./routes/rating.ts"
 import publish from "./routes/publish.ts"
 import admin from "./routes/admin.ts"
 import apiKeys from "./routes/api-keys.ts"
+import candidate from "./routes/candidate.ts"
 import type { PluginStoreContext } from "./types/context.ts"
 import { pluginStoreCorsOrigins } from "./utils/cors.ts"
 
@@ -96,6 +105,7 @@ app.get("/health", (ctx) => {
 // Note: Order matters - more specific routes first, wildcard routes last
 app.route("/", admin)          // /admin/:pluginId/publish, /admin/:pluginId, /admin/:pluginId/verify
 app.route("/", apiKeys)        // /api-keys (POST, GET, DELETE)
+app.route("/", candidate)      // /candidate, /candidate/:candidateId (GET would match /:pluginId below)
 app.route("/version", publish) // /version/finalize
 app.route("/", publish)        // /publish, /github, /:pluginId/version
 app.route("/", download)       // /:pluginId/download, /:pluginId/download/:version
@@ -136,6 +146,10 @@ app.doc("/openapi", {
     {
       name: "Publish",
       description: "Publish plugins and versions (requires authentication via JWT or API key)"
+    },
+    {
+      name: "Candidates",
+      description: "Release candidates: jars uploaded while their tests run, then promoted or withdrawn"
     },
     {
       name: "API Keys",
