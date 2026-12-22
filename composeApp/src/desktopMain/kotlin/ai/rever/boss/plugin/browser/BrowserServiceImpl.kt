@@ -607,6 +607,7 @@ object BrowserServiceImpl : BrowserService {
                             it.profileName = config.profileName
                             it.ephemeralProfile = config.ephemeralProfile
                             it.auth = config.auth
+                            it.allowTabAudioCapture = config.allowTabAudioCapture
                         }
                     } ?: config
                 } else {

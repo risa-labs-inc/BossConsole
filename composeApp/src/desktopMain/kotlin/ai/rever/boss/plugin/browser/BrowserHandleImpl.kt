@@ -766,6 +766,22 @@ internal class BrowserHandleImpl(
      */
     private val handleCall = BoundedBrowserCall("boss-browser-call-$id")
 
+    // --- Tab audio capture (BrowserService.startTabAudioCapture) ---
+    // Read once: the config is the plugin's object, and it must not be able to change this later.
+    private val tabAudioAllowed = config.allowTabAudioCapture && config.ephemeralProfile
+    private val tabAudioCall = BoundedBrowserCall("boss-tab-audio-$id")
+    private val tabAudio =
+        TabAudioRecorder(
+            handleId = id,
+            calls = tabAudioCall,
+            newPage = { onStopped -> JxTabAudioPage(browser, onStopped) },
+            wake = TabAudioWaker(browser, ownerWindowId, handleCall)::wake,
+        )
+
+    /** Records this browser and nothing else. [onEnded] runs once, also when it did not start. */
+    internal suspend fun startTabAudioCapture(onEnded: () -> Unit): TabAudioCapture? =
+        if (tabAudioAllowed && isValid) tabAudio.start(onEnded) else null
+
     // --- Co-browse / tab sharing (DOM state-sync) ---
     // Whether the rrweb recorder is actively streaming this tab to viewers.
     @Volatile private var coBrowseCapturing = false
@@ -1083,6 +1099,7 @@ internal class BrowserHandleImpl(
     private val ownedExecutors =
         listOf(
             handleCall.executor,
+            tabAudioCall.executor,
             frameProbeExecutor,
             contextMenuExecutor,
             pageInjectExecutor,
@@ -4499,6 +4516,8 @@ internal class BrowserHandleImpl(
     private fun releaseBrowserSurfaceResources(cleanup: CleanupRunner) {
         cleanup.run("invalidate browser menu authority") { menuContextAuthority.invalidate() }
         cleanup.run("release browser audio source") { audioSource.close() }
+        // Before the native disposal stops admitting work: this queues the hidden page's close.
+        cleanup.run("stop tab audio capture") { tabAudio.close() }
         cleanup.run("release swipe gesture claim") { swipeGestureClaim.close() }
         cleanup.run("retire page injection") { pageInjection.onGone() }
         // Shut the interaction bridge FIRST. Its only gate is this authority, and the

@@ -11,7 +11,10 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/** One key, one exact browser/window, only during the already-authorized native dispatch. */
+/**
+ * One key, one exact browser/window, only during the already-authorized native dispatch: application
+ * control's keys, and the fixed F13 of a permitted tab audio recording.
+ */
 internal object AppBrowserKeyDispatch {
     private data class Permit(
         val window: Window,

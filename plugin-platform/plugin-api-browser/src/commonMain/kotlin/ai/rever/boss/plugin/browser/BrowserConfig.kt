@@ -56,6 +56,14 @@ data class BrowserConfig(
      */
     var auth: BrowserAuthSpec? = null
 
+    /**
+     * Asks that [BrowserService.startTabAudioCapture] may record this browser's sound. Off by
+     * default, and read once when the browser is created: it cannot be turned on for a browser
+     * that is already open. The host still decides whether the plugin may record at all, and
+     * requires [ephemeralProfile], so a tab the user browses in can never be recorded.
+     */
+    var allowTabAudioCapture: Boolean = false
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is BrowserConfig) return false
