@@ -5,16 +5,19 @@
  *   POST /marketplace-bundle/download  {slug, agent[, auto_install]}                 -> marketplace_install_v2 (or marketplace_auto_install_fetch when auto_install) + signed URL
  *   POST /marketplace-bundle/review    {version_id}                               -> signed URL for the creator or a platform reader
  *   POST /marketplace-bundle/previews  {slugs}                                    -> {previews: [{slug, version, preview}]}, the colours of live theme listings; not an install
+ *   POST /marketplace-bundle/logo      raw image/svg+xml or image/png, ?slug=     -> cleaned (logo.ts), then marketplace_logo_submit; waits for review
  * Every answer is JSON. Errors are {error, message} with a 4xx/5xx; zip contents and stack traces are never echoed.
  */
 import { validateBundle } from "./zip.ts";
 import { BundleError, setupMessageFromHeader } from "./manifest.ts";
 import type { ThemePackage } from "./theme.ts";
+import { cleanLogo, LogoError, type LogoMime, MAX_LOGO_UPLOAD } from "./logo.ts";
 
 export const MAX_BYTES = 10 * 1024 * 1024;
 /** Past this an oversized upload is cut off rather than drained. */
 const DRAIN_LIMIT = 64 * 1024 * 1024;
 const SLUG = /^[a-z0-9][a-z0-9-]{1,46}$/;
+const ROUTES = ["upload", "download", "review", "previews", "logo"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface PrecheckArgs {
@@ -32,6 +35,16 @@ export interface SubmitArgs {
   skipReview: boolean;
   /** The publisher's set-up message for installers, normalised; null when none. */
   setupMessage: string | null;
+}
+
+export interface LogoArgs {
+  userId: string;
+  slug: string;
+  mime: LogoMime;
+  /** Our own copy of the picture, base64. */
+  data: string;
+  sha256: string;
+  mono: boolean;
 }
 
 /** Everything the function needs from the outside world, so the handler is testable without a stack. */
@@ -66,6 +79,8 @@ export interface Deps {
   themes(slugs: string[]): Promise<ThemeBundle[]>;
   /** A stored bundle's bytes, read with the service role. */
   read(path: string): Promise<Uint8Array>;
+  /** marketplace_logo_submit as the service role. Returns the RPC's JSON. */
+  submitLogo(a: LogoArgs): Promise<Record<string, unknown>>;
 }
 
 export interface ThemeBundle {
@@ -118,19 +133,27 @@ const MESSAGES: Record<string, string> = {
   invalid_theme: "theme.json is not a valid Max theme.",
   invalid_setup_message:
     "The set-up message must be plain text of at most 1000 characters, and only skills have one.",
+  not_a_connector: "Only connectors have a logo.",
+  logo_rate_limited: "Too many logo changes today. Try again tomorrow.",
+  logo_too_large: "The logo file must be at most 256 KB.",
+  logo_type: "The logo must be an SVG or a PNG file.",
+  logo_unchanged: "That logo is already in use.",
 };
 const message = (code: string) => MESSAGES[code] ?? "The request was refused.";
 
 /** HTTP status for a refusal code from the database. */
 export function statusFor(code: string): number {
-  if (["slug_taken", "kind_mismatch", "listing_suspended"].includes(code)) return 409;
-  if (code === "submission_rate_limited") return 429;
+  if (["slug_taken", "kind_mismatch", "listing_suspended", "logo_unchanged"].includes(code)) {
+    return 409;
+  }
+  if (code === "submission_rate_limited" || code === "logo_rate_limited") return 429;
   if (code === "not_found") return 404;
   if (code === "agent_not_allowed" || code.endsWith("_disabled")) return 403;
   if (
     ["review_skip_not_allowed", "agent_restriction_not_allowed", "review_required"].includes(code)
   ) return 403;
-  if (code === "bundle_too_large") return 413;
+  if (code === "bundle_too_large" || code === "logo_too_large") return 413;
+  if (code === "logo_type") return 415;
   return 400;
 }
 
@@ -139,10 +162,10 @@ function bearer(req: Request): string | null {
   return m ? m[1] : null;
 }
 
-/** Reads the body up to MAX_BYTES; null when it is larger. */
-async function readCapped(req: Request): Promise<Uint8Array | null> {
+/** Reads the body up to `max` bytes; null when it is larger. */
+async function readCapped(req: Request, max = MAX_BYTES): Promise<Uint8Array | null> {
   const declared = Number(req.headers.get("content-length") ?? "");
-  const over = Number.isFinite(declared) && declared > MAX_BYTES;
+  const over = Number.isFinite(declared) && declared > max;
   if (!req.body) return over ? null : new Uint8Array(0);
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -156,9 +179,9 @@ async function readCapped(req: Request): Promise<Uint8Array | null> {
       reader.cancel().catch(() => {});
       return null;
     }
-    if (n <= MAX_BYTES) chunks.push(value);
+    if (n <= max) chunks.push(value);
   }
-  if (over || n > MAX_BYTES) return null;
+  if (over || n > max) return null;
   const out = new Uint8Array(n);
   let o = 0;
   for (const c of chunks) {
@@ -171,6 +194,12 @@ async function readCapped(req: Request): Promise<Uint8Array | null> {
 async function sha256Hex(b: Uint8Array): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest("SHA-256", b as unknown as BufferSource));
   return [...d].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+function encodeBase64(b: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192));
+  return btoa(s);
 }
 
 async function readJson(req: Request): Promise<Record<string, unknown> | null> {
@@ -323,13 +352,41 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
     return json(200, { url: await deps.sign(path) });
   }
 
+  async function logo(req: Request, jwt: string, url: URL): Promise<Response> {
+    const userId = await deps.user(jwt);
+    if (!userId) return fail(401, "unauthorized", "Sign in again.");
+    const slug = url.searchParams.get("slug") ?? "";
+    if (!SLUG.test(slug)) return fail(400, "invalid_request", "slug is required.");
+    const type = (req.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+    if (type !== "image/svg+xml" && type !== "image/png") {
+      return fail(415, "logo_type", message("logo_type"));
+    }
+    const bytes = await readCapped(req, MAX_LOGO_UPLOAD);
+    if (!bytes) return fail(413, "logo_too_large", message("logo_too_large"));
+    try {
+      const l = cleanLogo(bytes, type);
+      const r = await deps.submitLogo({
+        userId,
+        slug,
+        mime: l.mime,
+        data: encodeBase64(l.bytes),
+        sha256: await sha256Hex(l.bytes),
+        mono: l.mono,
+      });
+      return refusal(r) ?? json(200, r);
+    } catch (e) {
+      if (e instanceof LogoError) return fail(statusFor(e.code), e.code, e.message);
+      throw e;
+    }
+  }
+
   return async (req: Request): Promise<Response> => {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
     const url = new URL(req.url);
     const parts = url.pathname.split("/").filter(Boolean);
     const at = parts.lastIndexOf("marketplace-bundle");
     const route = at >= 0 ? parts.slice(at + 1).join("/") : "";
-    if (req.method !== "POST" || !["upload", "download", "review", "previews"].includes(route)) {
+    if (req.method !== "POST" || !ROUTES.includes(route)) {
       return fail(404, "not_found", "No such route.");
     }
     const jwt = bearer(req);
@@ -338,6 +395,7 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
       if (route === "upload") return await upload(req, jwt, url);
       if (route === "download") return await download(req, jwt);
       if (route === "previews") return await previews(req, jwt);
+      if (route === "logo") return await logo(req, jwt, url);
       return await review(req, jwt);
     } catch (e) {
       if (e instanceof Unauthorized) return fail(401, "unauthorized", "Sign in again.");

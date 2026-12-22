@@ -2,6 +2,7 @@ import { assert, assertEquals, assertFalse } from "@std/assert";
 import {
   createApp,
   type Deps,
+  type LogoArgs,
   MAX_BYTES,
   type PrecheckArgs,
   statusFor,
@@ -23,6 +24,7 @@ function harness(over: Partial<Deps> = {}) {
     install: [] as unknown[][],
     sign: [] as string[],
     access: [] as unknown[][],
+    logo: [] as LogoArgs[],
   };
   const deps: Deps = {
     user: (jwt) => Promise.resolve(jwt === "good" ? U : null),
@@ -55,6 +57,10 @@ function harness(over: Partial<Deps> = {}) {
     sign: (p) => {
       log.sign.push(p);
       return Promise.resolve("https://signed.example/x?token=t");
+    },
+    submitLogo: (a) => {
+      log.logo.push(a);
+      return Promise.resolve({ slug: a.slug, logo_id: VID, status: "pending" });
     },
     access: (...a) => {
       log.access.push(a);
@@ -440,5 +446,66 @@ Deno.test("previews: signed in only, and a bounded list of listing names", async
   ) {
     assertEquals(r.status, status);
     await r.body?.cancel();
+  }
+});
+
+const SVG =
+  '<svg viewBox="0 0 24 24"><title>x</title><path fill="#5e6ad2" d="M2 2h20v20H2z"/></svg>';
+const svgReq = (body = SVG, type = "image/svg+xml") => ({
+  body,
+  headers: { "content-type": type },
+});
+
+Deno.test("logo: our own copy is submitted, never the publisher's file", async () => {
+  const { call, log } = harness();
+  const r = await call("logo?slug=my-connector", svgReq());
+  assertEquals(r.status, 200);
+  assertEquals(await bodyOf(r), { slug: "my-connector", logo_id: VID, status: "pending" });
+  assertEquals(log.logo.length, 1);
+  const sent = log.logo[0];
+  assertEquals([sent.userId, sent.slug, sent.mime, sent.mono], [
+    U,
+    "my-connector",
+    "image/svg+xml",
+    false,
+  ]);
+  assertEquals(
+    atob(sent.data),
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#5e6ad2" d="M2 2h20v20H2z"/></svg>',
+  );
+  assertEquals(sent.sha256.length, 64);
+});
+
+Deno.test("logo: a refused file reaches no database", async () => {
+  const { call, log } = harness();
+  const code = async (r: Response) => [r.status, (await bodyOf(r)).error];
+  const go = (init: RequestInit & { token?: string | null }, slug = "my-connector") =>
+    call(`logo?slug=${slug}`, init).then(code);
+  assertEquals(await go({ ...svgReq(), token: null }), [401, "unauthorized"]);
+  assertEquals(await go({ ...svgReq(), token: "bad" }), [401, "unauthorized"]);
+  assertEquals(await go(svgReq(), "No%20Such"), [400, "invalid_request"]);
+  assertEquals(await go(svgReq(SVG, "text/html")), [415, "logo_type"]);
+  assertEquals(await go(svgReq(SVG, "image/png")), [415, "logo_type"]);
+  assertEquals(await go(svgReq(SVG.replace("<title", "<script/><title"))), [400, "logo_unsafe"]);
+  assertEquals(await go(svgReq(" ".repeat(256 * 1024 + 1))), [413, "logo_too_large"]);
+  assertEquals(log.logo, []);
+});
+
+Deno.test("logo: database refusals keep their code", async () => {
+  for (
+    const [error, status] of [
+      ["not_found", 404],
+      ["logo_rate_limited", 429],
+      [
+        "not_a_connector",
+        400,
+      ],
+      ["listing_suspended", 409],
+      ["logo_unchanged", 409],
+    ] as const
+  ) {
+    const { call } = harness({ submitLogo: () => Promise.resolve({ error }) });
+    const r = await call("logo?slug=my-connector", svgReq());
+    assertEquals([r.status, (await bodyOf(r)).error], [status, error]);
   }
 });

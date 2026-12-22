@@ -1,5 +1,6 @@
 import {
   type Deps,
+  type LogoArgs,
   type PrecheckArgs,
   type SubmitArgs,
   type ThemeBundle,
@@ -177,6 +178,21 @@ export function restDeps(): Deps {
         throw new Error(`read ${r.status}`);
       }
       return new Uint8Array(await r.arrayBuffer());
+    },
+    async submitLogo(a: LogoArgs) {
+      const r = await rpc("marketplace_logo_submit", svc, {
+        p_user: a.userId,
+        p_slug: a.slug,
+        p_mime: a.mime,
+        p_data: a.data,
+        p_sha256: a.sha256,
+        p_mono: a.mono,
+      });
+      if (!r.ok) {
+        await r.body?.cancel();
+        throw new Error(`logo ${r.status}`);
+      }
+      return await r.json() as Record<string, unknown>;
     },
   };
 }

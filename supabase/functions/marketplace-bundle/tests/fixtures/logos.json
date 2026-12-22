@@ -1,0 +1,407 @@
+{
+  "accepted": [
+    {
+      "name": "plain black shape",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M2 2h20v20H2z\"/></svg>",
+      "mono": true,
+      "clean": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "currentColor",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><circle cx=\"12\" cy=\"12\" r=\"9\"/></svg>",
+      "mono": true,
+      "clean": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><circle cx=\"12\" cy=\"12\" r=\"9\"/></svg>"
+    },
+    {
+      "name": "two colours",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"#e01e5a\" d=\"M2 2h9v9H2z\"/><path fill=\"#36c5f0\" d=\"M13 2h9v9h-9z\"/></svg>",
+      "mono": false,
+      "clean": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"#e01e5a\" d=\"M2 2h9v9H2z\"/><path fill=\"#36c5f0\" d=\"M13 2h9v9h-9z\"/></svg>"
+    },
+    {
+      "name": "one bright colour",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"#5e6ad2\" d=\"M2 2h20v20H2z\"/></svg>",
+      "mono": false,
+      "clean": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"#5e6ad2\" d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "grey",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"#1f1f23\" d=\"M2 2h20v20H2z\"/></svg>",
+      "mono": true,
+      "clean": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"#1f1f23\" d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "gradient",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><defs><linearGradient id=\"a\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#f00\"/><stop offset=\"100%\" stop-color=\"#00f\"/></linearGradient></defs><rect width=\"24\" height=\"24\" rx=\"4\" fill=\"url(#a)\"/></svg>",
+      "mono": false,
+      "clean": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><defs><linearGradient id=\"a\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#f00\"/><stop offset=\"100%\" stop-color=\"#00f\"/></linearGradient></defs><rect width=\"24\" height=\"24\" rx=\"4\" fill=\"url(#a)\"/></svg>"
+    },
+    {
+      "name": "figma clip",
+      "svg": "<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><g clip-path=\"url(#c0)\"><path d=\"M0 0h24v24H0z\" fill=\"#0ACF83\"/></g><defs><clipPath id=\"c0\"><rect width=\"24\" height=\"24\" fill=\"white\"/></clipPath></defs></svg>",
+      "mono": false,
+      "clean": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><g clip-path=\"url(#c0)\"><path d=\"M0 0h24v24H0z\" fill=\"#0ACF83\"/></g><defs><clipPath id=\"c0\"><rect width=\"24\" height=\"24\" fill=\"white\"/></clipPath></defs></svg>"
+    },
+    {
+      "name": "inline style",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path style=\"fill:#f24e1e;stroke:none;-inkscape-stroke:none\" d=\"M2 2h20v20H2z\"/></svg>",
+      "mono": false,
+      "clean": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M2 2h20v20H2z\" fill=\"#f24e1e\" stroke=\"none\"/></svg>"
+    },
+    {
+      "name": "editor leftovers",
+      "svg": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- Generator: x -->\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:sodipodi=\"http://sodipodi.sourceforge.net/x\" viewBox=\"0 0 24 24\" class=\"x\" data-name=\"y\" role=\"img\"><title>Acme</title><metadata><rdf:RDF><b>x</b></rdf:RDF></metadata><sodipodi:namedview id=\"base\"/><path d=\"M2 2h20v20H2z\"/></svg>",
+      "mono": true,
+      "clean": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "no viewBox",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32px\" height=\"32\"><rect width=\"32\" height=\"32\"/></svg>",
+      "mono": true,
+      "clean": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\"/></svg>"
+    }
+  ],
+  "refused": [
+    {
+      "name": "script",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M2 2h20v20H2z\"/><script>alert(1)</script></svg>"
+    },
+    {
+      "name": "script in metadata",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><metadata><script>alert(1)</script></metadata><path d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "prefixed script",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M2 2h20v20H2z\"/><svg:script>alert(1)</svg:script></svg>"
+    },
+    {
+      "name": "event handler",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" onload=\"alert(1)\"><path d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "event handler on a shape",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M2 2h20v20H2z\" onClick=\"alert(1)\"/></svg>"
+    },
+    {
+      "name": "external image",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><image href=\"https://example.com/a.png\" width=\"24\" height=\"24\"/></svg>"
+    },
+    {
+      "name": "embedded image",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><image xlink:href=\"data:image/png;base64,AAAA\" width=\"24\" height=\"24\"/></svg>"
+    },
+    {
+      "name": "external use",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><use href=\"https://example.com/a.svg#x\"/></svg>"
+    },
+    {
+      "name": "link",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><a href=\"https://example.com\"><path d=\"M2 2h20v20H2z\"/></a></svg>"
+    },
+    {
+      "name": "external paint",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"url(https://example.com/a.svg#p)\" d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "external paint in style",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path style=\"fill:url(//example.com/a)\" d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "escaped url in style",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path style=\"fill:\\75rl(//example.com/a)\" d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "style sheet",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><style>@import url(https://example.com/a.css);</style><path d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "stylesheet instruction",
+      "code": "logo_unsafe",
+      "svg": "<?xml-stylesheet href=\"https://example.com/a.css\"?><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "foreign object",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><foreignObject><div>hi</div></foreignObject></svg>"
+    },
+    {
+      "name": "entity",
+      "code": "logo_unsafe",
+      "svg": "<!DOCTYPE svg [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "cdata",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><![CDATA[x]]><path d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "animation",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M2 2h20v20H2z\"><animate attributeName=\"d\"/></path></svg>"
+    },
+    {
+      "name": "text",
+      "code": "logo_unsafe",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><text x=\"1\" y=\"1\">Hi</text></svg>"
+    },
+    {
+      "name": "base",
+      "code": "logo_unsafe",
+      "svg": "<svg xml:base=\"https://example.com/\" viewBox=\"0 0 24 24\"><path d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "filter",
+      "code": "logo_invalid",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><filter id=\"f\"/><path d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "nested clips",
+      "code": "logo_invalid",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><clipPath id=\"a\"><path clip-path=\"url(#b)\" d=\"M0 0h9v9z\"/></clipPath><clipPath id=\"b\"><path d=\"M0 0h9v9z\"/></clipPath><path clip-path=\"url(#a)\" d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "missing gradient",
+      "code": "logo_invalid",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"url(#none)\" d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "repeated id",
+      "code": "logo_invalid",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path id=\"a\" d=\"M2 2h9v9z\"/><path id=\"a\" d=\"M2 2h9v9z\"/></svg>"
+    },
+    {
+      "name": "entity in a value",
+      "code": "logo_invalid",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"&#35;fff\" d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "nothing drawn",
+      "code": "logo_invalid",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><g/></svg>"
+    },
+    {
+      "name": "only hidden shapes",
+      "code": "logo_invalid",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"none\" d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "too wide",
+      "code": "logo_invalid",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 24\"><path d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "no size",
+      "code": "logo_invalid",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "broken nesting",
+      "code": "logo_invalid",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><g><path d=\"M2 2h20v20H2z\"/></svg>"
+    },
+    {
+      "name": "not finished",
+      "code": "logo_invalid",
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M2 2"
+    },
+    {
+      "name": "html",
+      "code": "logo_invalid",
+      "svg": "<html><body>hi</body></html>"
+    },
+    {
+      "name": "plain text",
+      "code": "logo_type",
+      "svg": "hello"
+    }
+  ],
+  "png": {
+    "accepted": [
+      {
+        "name": "rgba colour",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABWElEQVR4nO2bTa7DIAyE03eQqufqAd+5ql6kXVmqED+2MRjDfEsSkZlhSBYt1wUAOJnbzIe97s8P577H+3+arqEP4hpuMTKQIRNbGU8ZEYTphKOMp1gGYTLRLOMpFkH89U7gZd7q2eoEPY3n0LZB1YDVzF+XXpM4gBXNExptogBWNk9INbIDiGCekGjt/gpEhxVApNUnuJqbAUQ0T3C0YwvULkZefaLlAQ0oXdhh9YmaFzQgN7jT6hMlT2iAtwBvEEA6sOP+J3Le0ABvAd4gAG8B3iAAbwHeIABvAd4ggHRg5p8TZpPzhgZ4C/AGAeQGd3wPlDyhAaULO7Wg5gUNqF3coQUtD2hA64bILeBoZzUgYghczdgC3BsjtUCiVdSACCFINYq3wMohaLSp3gErhqDV1G3E+6e03sXo/gp4tsHi2TgwYTXRL8cemUk59tBUiRWPzQEAzuYLu4eEZmAO9RQAAAAASUVORK5CYII=",
+        "side": 64,
+        "mono": false,
+        "centre": [
+          224,
+          30,
+          90,
+          255
+        ]
+      },
+      {
+        "name": "rgba black ink",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABR0lEQVR4nO2buxbDIAxD0/7/P7eTF8LDBoMw6I4kh0hCJEPL8xBCbuaz+Hk/5X3LdM1+kNZwi2k6Z03sZTzFXa/3hLOMp7jp9ppolfGUYf1fBxEo8y7PHkkQaTxHl5feBuxm/nk6NfUEsKN5wazNGsDO5gWTRksAEcwLaq0eX4HQaAOItPqCSrMmgIjmhaZ2boHG9cirL1Q9sAGVayesvlD0wgYUxk9afSHriQ1AC0DDADJjJ+5/4eWNDUALQMMA0ALQMAC0ADQMAC0ADQPIjK3+08RKXt7YALQANAygMH7ieyDriQ2oXDupBUUvbEDj+gktqHpgAxT3RG5BU7u2ARFDUGnmFjDcG6kFaq3WBkQIwaSxZwvsHIJZW+87YMcQujR5GEH/lDbkweMrgGzD8LN5YMJrooRrj8ykXHtoqsR2x+YIIXfzB1nrIWagiaRBAAAAAElFTkSuQmCC",
+        "side": 64,
+        "mono": true,
+        "centre": [
+          0,
+          0,
+          0,
+          255
+        ]
+      },
+      {
+        "name": "rgb",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAABQElEQVR4nO2a2w3CMAxFU8Q6zMQAzMMAzMRA4cM/Uds4tpPUD3J+K9Xn5jZVBdlyzskzN22BXlYAbe7D7/h8fZGrn/dj7LhtyCbGpWsMCdMbQKZe0hlDHqBfvUQcQxJgrHqJIAb7LTTPXnZzRgNT1XfQq6A2cKU9axwpwMX2rKHtACr29NGNAIr2RAH330JYAPXlB3CNagAj9gAiE/QRMrX8QE0pYgMGlx84FQvXgNnlB4564RpwR6wAxjcAsJOM1YBHVgBtVgBtVgBtYgUY/u/DDHaSsRrwSLgAxrfBUS9cA8lwCadiERtIJkuoKQVtIBkrAZHBGjCSAdeI+wgB6iU0BdoNKGagjCY9QioZiEOpe+DiDPRx7NMqs39+5K4U+y00tQrBzf/ywFOJ4yNnJY4P/R1xeexSkejfQvZxH+AH2vCHUwGEg4UAAAAASUVORK5CYII=",
+        "side": 64,
+        "mono": false,
+        "centre": [
+          94,
+          106,
+          210,
+          255
+        ]
+      },
+      {
+        "name": "greyscale",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAAAAACpleexAAAAiUlEQVR4nNWUUQ6AIAxDpfEU3v9sO4Rf/iCOyiqaEOJ+DO2jS8xY2pe+Qic3AFxZ2PLXSE97i2qwiLn66BIJo1BIzomQnJOhuct4+8PDwGLhiTvNQUMhO2d74jz+BuT3QWUDW+ve5hMFaZ9ai0gjMCKLjLvU5OrdwwPs7yIy+Jh4NfetPVET5/EAWIsZKQnZUgwAAAAASUVORK5CYII=",
+        "side": 40,
+        "mono": false,
+        "centre": [
+          20,
+          20,
+          20,
+          255
+        ]
+      },
+      {
+        "name": "grey with alpha",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAQAAAAm93DmAAAAmklEQVR4nO2WXQ6AIAyDdWfw/if0DvqIsO4XSCShb2btZyeJehxbvTotw/XU17eRUMYtyoelDE6bwjvpsCLUEzT04rCTAf047CbLEEWKh5JVBYz34ymSBlnk3JWHAvML1+mFVt7AHwKtb4Wukl5o5Z6lv0mSBjnc/GcY79gmWMMYkrvByn4kcoph64Ur3VY8FL2nPB3+O7fVrxddvCY8n2jETAAAAABJRU5ErkJggg==",
+        "side": 40,
+        "mono": true,
+        "centre": [
+          20,
+          20,
+          20,
+          255
+        ]
+      },
+      {
+        "name": "palette with a clear colour",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAMAAABg3Am1AAADAFBMVEUAAAAKz4MAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACVBKQ9AAAAAXRSTlMAQObYZgAAAGlJREFUeJzt1TESACEIQ1G9/6VtLFQIkAJHHan/69xsKY9e7cfVMVOVY3tL6D0UKEfE6lXBAruXwutX4feLSAeRfhLpINYP4oMUcODTOPED4keAn5kNy8ePsUFADgXu+V+WNF49m1h93zVvegThcyPhAgAAAABJRU5ErkJggg==",
+        "side": 48,
+        "mono": false,
+        "centre": [
+          10,
+          207,
+          131,
+          255
+        ]
+      },
+      {
+        "name": "one bit",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgAQAAAABbAUdZAAAAVElEQVR4nG3OwQnCQBhE4W/HHDzagSklnSWlbSmW4DGC7O9NQvTyYOAxvFaIE14z1S8VfVCUwZpBz5vHQd55/hx8ceV2mBNzwqKo2JpYQu33an9aPkUkFxxFt3O/AAAAAElFTkSuQmCC",
+        "side": 32,
+        "mono": false,
+        "centre": [
+          0,
+          0,
+          0,
+          255
+        ]
+      },
+      {
+        "name": "sixteen bit",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgEAAAAAAGgflrAAAAI0lEQVR4nGNsYKAMMFGof9SAUQNGDRg1YNSAUQNGDRh0BgAAG+sAwG6YhtIAAAAASUVORK5CYII=",
+        "side": 32,
+        "mono": false,
+        "centre": [
+          128,
+          128,
+          128,
+          255
+        ]
+      },
+      {
+        "name": "large and wide",
+        "png": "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",
+        "side": 128,
+        "mono": false,
+        "centre": [
+          224,
+          30,
+          90,
+          255
+        ]
+      },
+      {
+        "name": "with metadata and a tail",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAIXRFWHRDb21tZW50ADxzY3JpcHQ+YWxlcnQoMSk8L3NjcmlwdD4DACiAAAABWElEQVR4nO2bTa7DIAyE03eQqufqAd+5ql6kXVmqED+2MRjDfEsSkZlhSBYt1wUAOJnbzIe97s8P577H+3+arqEP4hpuMTKQIRNbGU8ZEYTphKOMp1gGYTLRLOMpFkH89U7gZd7q2eoEPY3n0LZB1YDVzF+XXpM4gBXNExptogBWNk9INbIDiGCekGjt/gpEhxVApNUnuJqbAUQ0T3C0YwvULkZefaLlAQ0oXdhh9YmaFzQgN7jT6hMlT2iAtwBvEEA6sOP+J3Le0ABvAd4gAG8B3iAAbwHeIABvAd4ggHRg5p8TZpPzhgZ4C/AGAeQGd3wPlDyhAaULO7Wg5gUNqF3coQUtD2hA64bILeBoZzUgYghczdgC3BsjtUCiVdSACCFINYq3wMohaLSp3gErhqDV1G3E+6e03sXo/gp4tsHi2TgwYTXRL8cemUk59tBUiRWPzQEAzuYLu4eEZmAO9RQAAAAASUVORK5CYIJQSwMEdGFpbA==",
+        "side": 64,
+        "mono": false,
+        "centre": [
+          224,
+          30,
+          90,
+          255
+        ]
+      }
+    ],
+    "refused": [
+      {
+        "name": "claims to be huge",
+        "code": "logo_too_large",
+        "png": "iVBORw0KGgoAAAANSUhEUgAA6mAAAOpgCAYAAACA0nVCAAAADElEQVR4nGNgoD0AAABkAAGGZDw1AAAAAElFTkSuQmCC"
+      },
+      {
+        "name": "unpacks to more than it says",
+        "code": "logo_invalid",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAATEElEQVR42uzBAQEAAACAkP6v7ggKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACA24MDEgAAAABB/1/3I1QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALgKT7QAAaTi1qsAAAAASUVORK5CYII="
+      },
+      {
+        "name": "unpacks to less than it says",
+        "code": "logo_invalid",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAADElEQVR4nGNgoD0AAABkAAGGZDw1AAAAAElFTkSuQmCC"
+      },
+      {
+        "name": "tiny",
+        "code": "logo_invalid",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFUlEQVR4nGNkZGL+z4AHMOGTHD4KABJ1ARWy+71PAAAAAElFTkSuQmCC"
+      },
+      {
+        "name": "too wide",
+        "code": "logo_invalid",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAAZAAAAAoCAYAAADQUaxgAAAArklEQVR4nO3VwQ2AMBDAsF7Zf2aYoflUSPYE+WVmP+8CgEP7dgAA/2QgACQGAkBiIAAkBgJAYiAAJAYCQGIgACQGAkBiIAAkBgJAYiAAJAYCQGIgACQGAkBiIAAkBgJAYiAAJAYCQGIgACQGAkBiIAAkBgJAYiAAJAYCQGIgACQGAkBiIAAkBgJAYiAAJAYCQGIgACQGAkBiIAAkBgJAYiAAJAYCQGIgACQGAkDyAShvAVVuWQ59AAAAAElFTkSuQmCC"
+      },
+      {
+        "name": "interlaced",
+        "code": "logo_invalid",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAAEEfUpiAAAADElEQVR4nGNgoD0AAABkAAGGZDw1AAAAAElFTkSuQmCC"
+      },
+      {
+        "name": "damaged",
+        "code": "logo_invalid",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABWElEQVR4nO2bTa7DIAyE03eQqufqAd+5ql6kXVmqED+2MRjDfEsSkZlhSBYt1wUAOJnbzIe97s8P577H+3+arqEP4hpuMTKQIRNbGU8ZEYTphKOMp1gGYTLRLOMpFkH89U7gZd7q2eoEPY3n0LZB1YDVzF+XXpM4gBXNExptogBWNk9INbIDiGCekGjt/gpEhxVApNUnuJqbAUQ0T3C0YwvULkZefaLlAQ0oXdhh9YmaFzQgN7jT6hMlT2iAtwBvEEA6sOP+J3Le0ABvAd4gAG8B3iAAbwHeIABvAd4ggHRg5p8TZpPzhgZ4C/AGAeQGd3wPlDyhAaULO7Wg5gUNqF3coQUtD2hA64bILeBoZzUgYghczdgC3BsjtUCiVdSACCFINYq3wMohaLSp3gErhqDV1G3E+6e03sXo/gp4tsHi2TgwYTXRL8cemUk59tBUiRWPzQEAzuYLuoeEZmAO9RQAAAAASUVORK5CYII="
+      },
+      {
+        "name": "cut short",
+        "code": "logo_invalid",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABWElEQVR4nO2bTa7DIAyE03eQqufqAd+5ql6kXVmqED+2MRjDfEsSkZlhSBY="
+      },
+      {
+        "name": "empty",
+        "code": "logo_invalid",
+        "png": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAGklEQVR4nO3BAQEAAACCIP+vbkhAAQAAAO8GECAAARlDNO4AAAAASUVORK5CYII="
+      },
+      {
+        "name": "no header",
+        "code": "logo_invalid",
+        "png": "iVBORw0KGgoAAAAASUVORK5CYII="
+      }
+    ]
+  }
+}
