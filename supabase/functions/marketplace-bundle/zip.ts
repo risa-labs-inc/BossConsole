@@ -233,26 +233,52 @@ function checkSkillFits(files: Map<string, Entry>): void {
   if (total > SKILL_LIMITS.total) invalid("A skill may be at most 2 MB in all.");
 }
 
-/** Files a theme may carry besides boss.json (design 2.1): theme.json, an optional art.svg, at most two fonts. */
+/** Files a theme may carry besides boss.json: theme.json, art.svg, its own stylesheet and scene, at most two fonts. */
 const THEME_MAX_FONTS = 2;
+const THEME_FILES = new Set([
+  "boss.json",
+  "theme.json",
+  "art.svg",
+  "theme.css",
+  "scene.js",
+  "scene.html",
+  "scene.css",
+]);
 
 /**
- * A theme is theme.json, an optional art.svg and up to two fonts/NAME.woff2, nothing else; theme.json must pass the
- * port of Max's ThemePackage validator (theme.ts), with its id equal to the slug.
+ * A theme is theme.json, an optional art.svg, the optional theme.css and scene files, and up to two
+ * fonts/NAME.woff2, nothing else; theme.json must pass the port of Max's ThemePackage validator (theme.ts), with its
+ * id equal to the slug. A file that theme.json does not name is refused: Max would not install it either.
  */
 function checkTheme(manifest: Manifest, files: Map<string, Uint8Array>): ThemePackage {
   let fonts = 0;
   for (const name of files.keys()) {
-    if (name === "boss.json" || name === "theme.json" || name === "art.svg") continue;
+    if (THEME_FILES.has(name)) continue;
     if (FONT_PATH.test(name)) {
       fonts++;
       continue;
     }
-    invalid("A theme may contain only theme.json, art.svg and fonts/NAME.woff2 files.");
+    invalid(
+      "A theme may contain only theme.json, art.svg, theme.css, scene.js, scene.html, scene.css and fonts/NAME.woff2 files.",
+    );
   }
   if (fonts > THEME_MAX_FONTS) invalid("A theme may carry at most two fonts.");
   const text = new TextDecoder("utf-8").decode(files.get("theme.json"));
-  return parseTheme(text, files, manifest.slug);
+  const theme = parseTheme(text, files, manifest.slug);
+  // Max copies only the files theme.json names, so an undeclared one would simply never be used. Say so here
+  // instead of publishing a bundle that is not what its author thinks it is.
+  const declared = new Set(["boss.json", "theme.json", ...Object.values(theme.fonts)]);
+  if (theme.art) declared.add(theme.art);
+  if (theme.css) declared.add(theme.css);
+  if (theme.scene) {
+    declared.add(theme.scene.entry);
+    if (theme.scene.html) declared.add(theme.scene.html);
+    if (theme.scene.css) declared.add(theme.scene.css);
+  }
+  for (const name of files.keys()) {
+    if (!declared.has(name)) invalid(`A theme's theme.json does not mention ${name}.`);
+  }
+  return theme;
 }
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
