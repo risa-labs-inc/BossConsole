@@ -87,11 +87,26 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         working-directory: ${{ runner.temp }}
         run: |
+          status=0
           "$RUNNER_TEMP/claude-cli/node_modules/.bin/claude" --print --bare \
             --tools "" --disable-slash-commands --strict-mcp-config \
             --setting-sources "" --no-session-persistence --max-budget-usd 5 --output-format json \
-            < "$RUNNER_TEMP/claude-review-prompt.txt" > "$RUNNER_TEMP/claude-review.txt"
-          test -s "$RUNNER_TEMP/claude-review.txt"
+            < "$RUNNER_TEMP/claude-review-prompt.txt" > "$RUNNER_TEMP/claude-review.txt" || status=$?
+          out="$RUNNER_TEMP/claude-review.txt"
+          if [ "$status" -eq 0 ] && jq -se 'length == 1 and (.[0] | type == "object" and .is_error != true)' "$out" > /dev/null 2>&1; then
+            exit 0
+          fi
+          # stdout holds the CLI's error, so surface it. Output can echo untrusted diff
+          # text: keep it short and stop the runner from parsing it as workflow commands.
+          token="$(openssl rand -hex 16)"
+          echo "::stop-commands::$token"
+          echo "Claude CLI exit code: $status"
+          jq -c '{subtype, is_error, api_error_status, result: (.result | tostring | .[0:2000])}' "$out" 2> /dev/null \
+            || { head -c 2000 "$out"; echo; }
+          echo "::$token::"
+          echo "::error::Claude CLI did not complete a review (exit $status). See the output above."
+          [ "$status" -ne 0 ] || status=1
+          exit "$status"
 
       - name: Publish review only on the reviewed head
         if: steps.pr.outputs.number != ''

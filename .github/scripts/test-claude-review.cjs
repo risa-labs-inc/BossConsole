@@ -1,7 +1,9 @@
 // Exercise the actual github-script blocks without GitHub credentials or API calls.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const {spawnSync} = require('node:child_process');
 const {test} = require('node:test');
 const yaml = fs.readFileSync(path.join(__dirname, '../workflows/claude-code-review.yml'), 'utf8');
 const blocks = [...yaml.matchAll(/          script: \|\n((?:            .*\n|\n)+)/g)]
@@ -60,5 +62,49 @@ test('only reviewed current head receives a comment', async () => {
 test('CLI budget/error and empty results are not posted as reviews', async () => {
   for (const response of [{is_error: true, result: 'budget exceeded'}, {result: ''}]) {
     await assert.rejects(run({publish: true, response}), /did not complete/);
+  }
+});
+
+// Run the real shell step against a stub CLI.
+const reviewStep = yaml.match(/- name: Review diff without execution tools\n[\s\S]*?        run: \|\n((?:          .*\n)+)/)[1]
+  .split('\n').map(line => line.slice(10)).join('\n');
+function runCli(stdout, exitCode) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-review-'));
+  try {
+    const bin = path.join(temp, 'claude-cli/node_modules/.bin');
+    fs.mkdirSync(bin, {recursive: true});
+    fs.writeFileSync(path.join(temp, 'claude-review-prompt.txt'), 'prompt');
+    fs.writeFileSync(path.join(temp, 'stdout'), stdout);
+    fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\ncat "$RUNNER_TEMP/stdout"\nexit ${exitCode}\n`, {mode: 0o755});
+    return spawnSync('bash', ['-e', '-c', reviewStep], {encoding: 'utf8', env: {...process.env, RUNNER_TEMP: temp}});
+  } finally {
+    fs.rmSync(temp, {recursive: true, force: true});
+  }
+}
+test('completed review passes without logging its text', () => {
+  const result = runCli(JSON.stringify({is_error: false, result: 'private review'}), 0);
+  assert.equal(result.status, 0);
+  assert.doesNotMatch(result.stdout, /private review/);
+});
+test('CLI failure logs its error and keeps its exit code', () => {
+  const result = runCli(JSON.stringify({is_error: true, result: 'Credit balance is too low'}), 3);
+  assert.equal(result.status, 3);
+  assert.match(result.stdout, /Credit balance is too low/);
+  assert.match(result.stdout, /^::error::/m);
+});
+test('error result, empty output and non-JSON output fail even on exit 0', () => {
+  for (const stdout of [JSON.stringify({is_error: true, result: 'boom'}), '', 'plain failure']) {
+    assert.equal(runCli(stdout, 0).status, 1);
+  }
+  assert.match(runCli('plain failure', 0).stdout, /plain failure/);
+});
+test('logged CLI output is truncated and cannot issue workflow commands', () => {
+  for (const stdout of ['::warning::injected\n' + 'x'.repeat(9000),
+    JSON.stringify({is_error: true, result: '##[warning]injected' + 'x'.repeat(9000)})]) {
+    const log = runCli(stdout, 1).stdout;
+    const token = log.match(/^::stop-commands::([0-9a-f]{32})$/m)[1];
+    assert.ok(log.indexOf('injected') > log.indexOf(token));
+    assert.ok(log.indexOf('injected') < log.indexOf(`\n::${token}::\n`));
+    assert.ok(log.length < 3000);
   }
 });
